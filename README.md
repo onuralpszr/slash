@@ -15,7 +15,7 @@ It is a port of [SAHI](https://github.com/obss/sahi) to the [Blood](https://gith
 > [!CAUTION]
 > SLASH is experimental. Blood itself is young, so things can change or break at any time. For real work, use SAHI.
 
-<p align="center"><img src="docs/assets/demo.jpg" alt="Cars on a motorway, each in a dripping red box" width="100%"></p>
+<p align="center"><img src="docs/assets/slash.gif" alt="A blade cuts a motorway photo into tiles, cars get dripping red boxes and blood floods the picture" width="100%"></p>
 
 <img src="docs/assets/drip.svg" alt="" width="100%">
 
