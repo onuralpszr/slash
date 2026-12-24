@@ -1,0 +1,60 @@
+namespace slash.geom_tests
+
+priv fn square(x: f64, y: f64, s: f64) -> Vec<slash.geom.Point> {
+    slash.geom.box_ring(slash.geom.Bounds { minx: x, miny: y, maxx: x + s, maxy: y + s })
+}
+
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.000001 }
+
+test "union and intersection of two squares" {
+    let a = [square(0.0, 0.0, 10.0)]
+    let b = [square(5.0, 5.0, 10.0)]
+    let u = slash.geom.overlay(a, b, .Union)
+    assert u.len() == 1 && u[0].outer.len() == 8 && near(slash.geom.area(u), 175.0)
+    let i = slash.geom.overlay(a, b, .Intersection)
+    assert i.len() == 1 && i[0].outer.len() == 4 && near(slash.geom.area(i), 25.0)
+}
+
+test "squares sharing an edge join, separate ones do not" {
+    let joined = slash.geom.overlay([square(0.0, 0.0, 4.0)], [square(4.0, 0.0, 4.0)], .Union)
+    assert joined.len() == 1 && near(slash.geom.area(joined), 32.0)
+    let apart = slash.geom.overlay([square(0.0, 0.0, 4.0)], [square(9.0, 0.0, 4.0)], .Union)
+    assert apart.len() == 2 && near(slash.geom.area(apart), 32.0)
+    let corner = slash.geom.overlay([square(0.0, 0.0, 4.0)], [square(4.0, 4.0, 4.0)], .Union)
+    assert corner.len() == 2 && near(slash.geom.area(corner), 32.0)
+}
+
+test "a ring inside another is a hole" {
+    let p = slash.geom.polygons([square(0.0, 0.0, 10.0), square(2.0, 2.0, 3.0)])
+    assert p.len() == 1 && p[0].holes.len() == 1 && near(slash.geom.area(p), 91.0)
+}
+
+test "a concave shape clipped into two parts" {
+    // a U: the window only sees its two arms
+    let u = slash.geom.ring_from_coco([0.0, 0.0, 2.0, 0.0, 2.0, 8.0, 8.0, 8.0, 8.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0])
+    let got = slash.geom.clip([u], slash.geom.Bounds { minx: 0.0, miny: 0.0, maxx: 10.0, maxy: 5.0 })
+    assert got.len() == 2 && near(slash.geom.area(got), 20.0)
+}
+
+test "a bow tie is repaired into two triangles" {
+    let tie = slash.geom.ring_from_coco([0.0, 0.0, 10.0, 10.0, 10.0, 0.0, 0.0, 10.0])
+    assert !slash.geom.is_valid([tie.clone()])
+    let got = slash.geom.polygons([tie])
+    assert got.len() == 2 && near(slash.geom.area(got), 50.0)
+}
+
+test "area(a) + area(b) = area(union) + area(intersection)" (seed: u64, mut random: std.Tape) {
+    let shapes: Vec<Vec<Vec<slash.geom.Point>>> = []
+    for _ in 0..2u64 {
+        let ring: Vec<slash.geom.Point> = []
+        for _ in 0..(3 + random.pick(6)) {
+            ring.push(slash.geom.Point { x: random.pick(20).to_f64(), y: random.pick(20).to_f64() })
+        }
+        shapes.push([move ring])
+    }
+    let a = slash.geom.area(slash.geom.overlay(shapes[0], [], .Union))
+    let b = slash.geom.area(slash.geom.overlay(shapes[1], [], .Union))
+    let u = slash.geom.area(slash.geom.overlay(shapes[0], shapes[1], .Union))
+    let i = slash.geom.area(slash.geom.overlay(shapes[0], shapes[1], .Intersection))
+    assert near(a + b, u + i)
+}

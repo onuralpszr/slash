@@ -1,0 +1,495 @@
+/// Polygon geometry: the part of Shapely that SAHI relies on.
+///
+/// A segmentation is a set of rings read with the even-odd rule. `overlay` splits every edge where it
+/// meets another one, keeps the pieces that separate inside from outside, and chains them into rings.
+namespace slash.geom
+
+@derive(Copy, Eq, Show)
+pub struct Point { x: f64, y: f64 }
+
+/// One outline and the holes in it. Outlines have a positive signed area, holes a negative one,
+/// unless the polygon is kept as the caller wrote it.
+@derive(Eq, Show)
+pub struct Polygon { outer: Vec<Point>, holes: Vec<Vec<Point>> }
+
+@derive(Copy, Eq, Show)
+pub struct Bounds { minx: f64, miny: f64, maxx: f64, maxy: f64 }
+
+@derive(Copy, Eq, Show)
+pub enum Op { Union, Intersection }
+
+@derive(Copy)
+priv struct Segment { a: Point, b: Point }
+
+/// A piece of an edge between two numbered vertices.
+@derive(Copy)
+priv struct Piece { from: u64, to: u64 }
+
+/// Points closer than this are one vertex.
+const SNAP: f64 = 0.0000001
+/// How far to each side of an edge the inside test looks.
+const SIDE: f64 = 0.000001
+
+pub fn signed_area(ring: [Point]) -> f64 {
+    let n = ring.len()
+    if n < 3 { return 0.0 }
+    // measured from the first point, so large coordinates do not eat the precision
+    let o = ring[0]
+    let sum: f64 = 0.0
+    for i in 1..(n - 1) {
+        let p = ring[i]
+        let q = ring[i + 1]
+        sum += (p.x - o.x) * (q.y - o.y) - (q.x - o.x) * (p.y - o.y)
+    }
+    sum / 2.0
+}
+
+pub fn Polygon.area(p: Polygon) -> f64 {
+    let total = std.f64.abs(signed_area(p.outer))
+    for hole in p.holes { total -= std.f64.abs(signed_area(hole)) }
+    total
+}
+
+pub fn area(polygons: Vec<Polygon>) -> f64 {
+    let total: f64 = 0.0
+    for p in polygons { total += p.area() }
+    total
+}
+
+pub fn bounds_of(rings: [Vec<Point>]) -> Option<Bounds> {
+    let out: Option<Bounds> = .None
+    for ring in rings {
+        for p in ring {
+            out = match out {
+                .None => .Some(Bounds { minx: p.x, miny: p.y, maxx: p.x, maxy: p.y }),
+                .Some(b) => .Some(Bounds {
+                    minx: std.f64.min(b.minx, p.x),
+                    miny: std.f64.min(b.miny, p.y),
+                    maxx: std.f64.max(b.maxx, p.x),
+                    maxy: std.f64.max(b.maxy, p.y),
+                }),
+            }
+        }
+    }
+    out
+}
+
+/// The outlines and holes of `polygons`, each outline followed by its holes.
+pub fn rings_of(polygons: Vec<Polygon>) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    for p in polygons {
+        out.push(p.outer.clone())
+        for hole in p.holes { out.push(hole.clone()) }
+    }
+    out
+}
+
+pub fn box_ring(b: Bounds) -> Vec<Point> {
+    [
+        Point { x: b.minx, y: b.miny },
+        Point { x: b.maxx, y: b.miny },
+        Point { x: b.maxx, y: b.maxy },
+        Point { x: b.minx, y: b.maxy },
+    ]
+}
+
+/// Whether `p` is inside `rings` by the even-odd rule.
+pub fn contains(rings: [Vec<Point>], p: Point) -> bool {
+    let inside = false
+    for ring in rings {
+        let n = ring.len()
+        for i in 0..n {
+            let a = ring[i]
+            let b = ring[if i + 1 == n { 0 } else { i + 1 }]
+            if (a.y > p.y) != (b.y > p.y) {
+                let x = a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x)
+                if x > p.x { inside = !inside }
+            }
+        }
+    }
+    inside
+}
+
+/// Orders numbers from small to large. NaN never reaches it, boxes and rings are checked before.
+pub fn order(a: f64, b: f64) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+priv fn cross(o: Point, a: Point, b: Point) -> f64 {
+    (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+}
+
+priv fn dist(a: Point, b: Point) -> f64 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f64.sqrt(dx * dx + dy * dy)
+}
+
+priv fn segments_of(rings: [Vec<Point>], mut out: Vec<Segment>) {
+    for ring in rings {
+        let n = ring.len()
+        if n >= 3 {
+            for i in 0..n {
+                let a = ring[i]
+                let b = ring[if i + 1 == n { 0 } else { i + 1 }]
+                if dist(a, b) > SNAP { out.push(Segment { a, b }) }
+            }
+        }
+    }
+}
+
+priv fn boxes_meet(s: Segment, t: Segment) -> bool {
+    std.f64.max(s.a.x, s.b.x) + SNAP >= std.f64.min(t.a.x, t.b.x) &&
+        std.f64.max(t.a.x, t.b.x) + SNAP >= std.f64.min(s.a.x, s.b.x) &&
+        std.f64.max(s.a.y, s.b.y) + SNAP >= std.f64.min(t.a.y, t.b.y) &&
+        std.f64.max(t.a.y, t.b.y) + SNAP >= std.f64.min(s.a.y, s.b.y)
+}
+
+/// Whether `p` lies on `s`, ends included.
+priv fn on_segment(s: Segment, p: Point) -> bool {
+    let len = dist(s.a, s.b)
+    if std.f64.abs(cross(s.a, s.b, p)) > SNAP * len { return false }
+    let along = ((p.x - s.a.x) * (s.b.x - s.a.x) + (p.y - s.a.y) * (s.b.y - s.a.y)) / len
+    along >= 0.0 - SNAP && along <= len + SNAP
+}
+
+/// The points at which `s` and `t` meet. An end point is returned exactly as it is stored, so both
+/// segments are cut at the same coordinates.
+priv fn meet(s: Segment, t: Segment, mut out: Vec<Point>) {
+    out.clear()
+    if on_segment(s, t.a) { out.push(t.a) }
+    if on_segment(s, t.b) { out.push(t.b) }
+    if on_segment(t, s.a) { out.push(s.a) }
+    if on_segment(t, s.b) { out.push(s.b) }
+    if !out.is_empty() { return }
+    let d1 = cross(t.a, t.b, s.a)
+    let d2 = cross(t.a, t.b, s.b)
+    let d3 = cross(s.a, s.b, t.a)
+    let d4 = cross(s.a, s.b, t.b)
+    if (d1 > 0.0) != (d2 > 0.0) && (d3 > 0.0) != (d4 > 0.0) {
+        let k = d1 / (d1 - d2)
+        // axis-aligned edges keep their exact coordinate, slice borders are integers
+        let x = if s.a.x == s.b.x { s.a.x } else if t.a.x == t.b.x { t.a.x } else { s.a.x + k * (s.b.x - s.a.x) }
+        let y = if s.a.y == s.b.y { s.a.y } else if t.a.y == t.b.y { t.a.y } else { s.a.y + k * (s.b.y - s.a.y) }
+        out.push(Point { x, y })
+    }
+}
+
+/// Numbers the vertices, giving points within `SNAP` of each other the same number.
+priv struct Vertices { points: Vec<Point>, cells: Map<(i64, i64), u64> }
+
+priv fn vertex(mut vs: Vertices, p: Point) -> u64 {
+    let cx = std.f64.floor(p.x / SNAP).to_i64()
+    let cy = std.f64.floor(p.y / SNAP).to_i64()
+    for i in 0..3u64 {
+        for j in 0..3u64 {
+            let key = (cx + i.to_i64() - 1, cy + j.to_i64() - 1)
+            if vs.cells.lookup(key) is .Some(id) { return id }
+        }
+    }
+    let id = vs.points.len()
+    vs.points.push(p)
+    vs.cells.insert((cx, cy), id)
+    id
+}
+
+priv fn combine(a: bool, b: bool, op: Op) -> bool {
+    match op {
+        .Union => a || b,
+        .Intersection => a && b,
+    }
+}
+
+/// `a op b` as polygons, both read with the even-odd rule.
+pub fn overlay(a: [Vec<Point>], b: [Vec<Point>], op: Op) -> Vec<Polygon> {
+    let segments: Vec<Segment> = []
+    segments_of(a, mut segments)
+    segments_of(b, mut segments)
+    let n = segments.len()
+    let cuts: Vec<Vec<Point>> = Vec.with_capacity(n)
+    for s in segments { cuts.push([s.a, s.b]) }
+    let found: Vec<Point> = []
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if boxes_meet(segments[i], segments[j]) {
+                meet(segments[i], segments[j], mut found)
+                for p in found {
+                    cuts[i].push(p)
+                    cuts[j].push(p)
+                }
+            }
+        }
+    }
+
+    let vs = Vertices { points: [], cells: Map.new() }
+    let seen: Set<(u64, u64)> = Set.new()
+    let kept: Vec<Piece> = []
+    for i in 0..n {
+        let origin = segments[i].a
+        cuts[i].sort_by { p, q => order(dist(origin, p), dist(origin, q)) }
+        let last = vertex(mut vs, cuts[i][0])
+        for k in 1..cuts[i].len() {
+            let next = vertex(mut vs, cuts[i][k])
+            if next != last {
+                let key = if last < next { (last, next) } else { (next, last) }
+                if seen.insert(key) {
+                    let p = vs.points[last]
+                    let q = vs.points[next]
+                    let len = dist(p, q)
+                    let step = std.f64.min(SIDE, len * 0.25)
+                    let nx = 0.0 - (q.y - p.y) / len * step
+                    let ny = (q.x - p.x) / len * step
+                    let mx = (p.x + q.x) / 2.0
+                    let my = (p.y + q.y) / 2.0
+                    let l = Point { x: mx + nx, y: my + ny }
+                    let r = Point { x: mx - nx, y: my - ny }
+                    let left = combine(contains(a, l), contains(b, l), op)
+                    let right = combine(contains(a, r), contains(b, r), op)
+                    // the inside stays on the left of every kept piece
+                    if left && !right { kept.push(Piece { from: last, to: next }) }
+                    if right && !left { kept.push(Piece { from: next, to: last }) }
+                }
+                last = next
+            }
+        }
+    }
+    assemble(chain(vs.points, kept))
+}
+
+/// Joins directed pieces into simple rings. Where several pieces leave a vertex the leftmost turn
+/// follows the same face, and a ring that visits a vertex twice is split there.
+priv fn chain(points: Vec<Point>, pieces: Vec<Piece>) -> Vec<Vec<Point>> {
+    let leaving: Vec<Vec<u64>> = Vec.with_capacity(points.len())
+    for _ in 0..points.len() { leaving.push([]) }
+    for i in 0..pieces.len() { leaving[pieces[i].from].push(i) }
+    let used: Vec<bool> = Vec.filled(pieces.len(), false)
+    let place: Vec<u64> = Vec.filled(points.len(), std.u64.MAX)
+    let rings: Vec<Vec<Point>> = []
+    for start in 0..pieces.len() {
+        if !used[start] {
+            let path: Vec<u64> = [pieces[start].from]
+            place[pieces[start].from] = 0
+            let at = start
+            let open = true
+            while open {
+                used[at] = true
+                let here = pieces[at].to
+                if place[here] != std.u64.MAX {
+                    // back at a vertex of the path: everything since then is one simple ring
+                    let first = place[here]
+                    let ring: Vec<Point> = []
+                    for k in first..path.len() {
+                        ring.push(points[path[k]])
+                        if k > first { place[path[k]] = std.u64.MAX }
+                    }
+                    if ring.len() >= 3 { rings.push(move ring) }
+                    while path.len() > first + 1 { let _ = path.pop() ?? 0 }
+                } else {
+                    place[here] = path.len()
+                    path.push(here)
+                }
+                let from = points[pieces[at].from]
+                let mid = points[here]
+                let best: Option<u64> = .None
+                let best_turn: f64 = -10.0
+                for candidate in leaving[here] {
+                    if !used[candidate] {
+                        let to = points[pieces[candidate].to]
+                        let ux = mid.x - from.x
+                        let uy = mid.y - from.y
+                        let vx = to.x - mid.x
+                        let vy = to.y - mid.y
+                        let turn = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
+                        if turn > best_turn {
+                            best_turn = turn
+                            best = .Some(candidate)
+                        }
+                    }
+                }
+                match best {
+                    .Some(next) => { at = next }
+                    .None => { open = false }
+                }
+            }
+            for v in path { place[v] = std.u64.MAX }
+        }
+    }
+    rings
+}
+
+/// Groups rings into polygons: a ring with negative area is a hole of the smallest outline around it.
+priv fn assemble(rings: Vec<Vec<Point>>) -> Vec<Polygon> {
+    let out: Vec<Polygon> = []
+    for ring in rings {
+        if signed_area(ring) > 0.0 { out.push(Polygon { outer: ring.clone(), holes: [] }) }
+    }
+    for ring in rings {
+        if signed_area(ring) < 0.0 {
+            let probe = Point { x: (ring[0].x + ring[1].x) / 2.0, y: (ring[0].y + ring[1].y) / 2.0 }
+            let owner: Option<u64> = .None
+            let owner_area = std.f64.INFINITY
+            for i in 0..out.len() {
+                let size = signed_area(out[i].outer)
+                if size < owner_area && contains([out[i].outer.clone()], probe) {
+                    owner = .Some(i)
+                    owner_area = size
+                }
+            }
+            if owner is .Some(i) { out[i].holes.push(ring.clone()) }
+        }
+    }
+    out
+}
+
+/// Whether the rings are separate simple polygons already: no edge touches a non-neighbour and no
+/// ring lies inside another.
+pub fn is_valid(rings: [Vec<Point>]) -> bool {
+    let segments: Vec<Segment> = []
+    let owner: Vec<u64> = []
+    for r in 0..rings.len() {
+        let before = segments.len()
+        segments_of([rings[r].clone()], mut segments)
+        let count = segments.len() - before
+        if count < 3 || std.f64.abs(signed_area(rings[r])) <= 0.0 { return false }
+        for _ in 0..count { owner.push(r) }
+    }
+    let first: Vec<u64> = Vec.filled(rings.len(), std.u64.MAX)
+    let last: Vec<u64> = Vec.filled(rings.len(), 0)
+    for i in 0..owner.len() {
+        if first[owner[i]] == std.u64.MAX { first[owner[i]] = i }
+        last[owner[i]] = i
+    }
+    let found: Vec<Point> = []
+    for i in 0..segments.len() {
+        for j in (i + 1)..segments.len() {
+            if boxes_meet(segments[i], segments[j]) {
+                meet(segments[i], segments[j], mut found)
+                let same = owner[i] == owner[j]
+                let neighbours = same && (j == i + 1 || (i == first[owner[i]] && j == last[owner[i]]))
+                if neighbours {
+                    // neighbours share one point, more than that is an edge running back on itself
+                    for p in found {
+                        if dist(p, found[0]) > SNAP { return false }
+                    }
+                } else if !found.is_empty() {
+                    return false
+                }
+            }
+        }
+    }
+    for i in 0..rings.len() {
+        for j in 0..rings.len() {
+            if i != j && contains([rings[j].clone()], rings[i][0]) { return false }
+        }
+    }
+    true
+}
+
+/// Polygons of a ring set. Valid rings are kept as written, anything else is repaired with the
+/// even-odd rule, so a ring inside another one becomes a hole.
+pub fn polygons(rings: [Vec<Point>]) -> Vec<Polygon> {
+    if rings.is_empty() { return [] }
+    if is_valid(rings) {
+        let out: Vec<Polygon> = []
+        for ring in rings { out.push(Polygon { outer: ring.clone(), holes: [] }) }
+        return out
+    }
+    overlay(rings, [], .Union)
+}
+
+/// The part of `rings` inside `window`.
+pub fn clip(rings: [Vec<Point>], window: Bounds) -> Vec<Polygon> {
+    if bounds_of(rings) is .Some(b) {
+        if b.maxx <= window.minx || b.minx >= window.maxx || b.maxy <= window.miny || b.miny >= window.maxy {
+            return []
+        }
+    } else {
+        return []
+    }
+    overlay(rings, [box_ring(window)], .Intersection)
+}
+
+/// COCO writes a ring as `[x1, y1, x2, y2, ..]`. A repeated closing point is dropped.
+pub fn ring_from_coco(flat: Vec<f64>) -> Vec<Point> {
+    let ring: Vec<Point> = []
+    for i in 0..(flat.len() / 2) { ring.push(Point { x: flat[2 * i], y: flat[2 * i + 1] }) }
+    if ring.len() > 1 && ring[0] == ring[ring.len() - 1] { let _ = ring.pop() ?? ring[0] }
+    ring
+}
+
+pub fn rings_from_coco(segmentation: Vec<Vec<f64>>) -> Vec<Vec<Point>> {
+    let out: Vec<Vec<Point>> = []
+    for flat in segmentation { out.push(ring_from_coco(flat)) }
+    out
+}
+
+/// The rings as COCO segmentation, moved by `-origin`.
+pub fn to_coco(polygons: Vec<Polygon>, origin: Point) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for ring in rings_of(polygons) {
+        let flat: Vec<f64> = Vec.with_capacity(ring.len() * 2)
+        for p in ring {
+            flat.push(p.x - origin.x)
+            flat.push(p.y - origin.y)
+        }
+        out.push(move flat)
+    }
+    out
+}
+
+/// Rings around the set cells of a `w` by `h` grid, following the cell edges.
+pub fn trace_cells(cells: [u8], w: u64, h: u64) -> Vec<Vec<Point>> {
+    let stride = w + 1
+    let ids: Map<u64, u64> = Map.new()
+    let points: Vec<Point> = []
+    let pieces: Vec<Piece> = []
+    for y in 0..h {
+        for x in 0..w {
+            if cells[y * w + x] != 0 {
+                let nw = y * stride + x
+                let ne = nw + 1
+                let sw = nw + stride
+                let se = sw + 1
+                if y == 0 || cells[(y - 1) * w + x] == 0 { corner_piece(nw, ne, stride, mut ids, mut points, mut pieces) }
+                if x + 1 == w || cells[y * w + x + 1] == 0 { corner_piece(ne, se, stride, mut ids, mut points, mut pieces) }
+                if y + 1 == h || cells[(y + 1) * w + x] == 0 { corner_piece(se, sw, stride, mut ids, mut points, mut pieces) }
+                if x == 0 || cells[y * w + x - 1] == 0 { corner_piece(sw, nw, stride, mut ids, mut points, mut pieces) }
+            }
+        }
+    }
+    let out: Vec<Vec<Point>> = []
+    for ring in chain(points, pieces) { out.push(corners(ring)) }
+    out
+}
+
+priv fn corner_piece(
+    a: u64,
+    b: u64,
+    stride: u64,
+    mut ids: Map<u64, u64>,
+    mut points: Vec<Point>,
+    mut pieces: Vec<Piece>,
+) {
+    let ends: Vec<u64> = [a, b]
+    let got: Vec<u64> = []
+    for corner in ends {
+        if ids.lookup(corner) is .Some(id) {
+            got.push(id)
+        } else {
+            ids.insert(corner, points.len())
+            got.push(points.len())
+            points.push(Point { x: (corner % stride).to_f64(), y: (corner / stride).to_f64() })
+        }
+    }
+    pieces.push(Piece { from: got[0], to: got[1] })
+}
+
+/// `ring` without the points in the middle of a straight run.
+pub fn corners(ring: Vec<Point>) -> Vec<Point> {
+    let n = ring.len()
+    let out: Vec<Point> = []
+    for i in 0..n {
+        let before = ring[if i == 0 { n - 1 } else { i - 1 }]
+        let after = ring[if i + 1 == n { 0 } else { i + 1 }]
+        if cross(before, ring[i], after) != 0.0 { out.push(ring[i]) }
+    }
+    out
+}

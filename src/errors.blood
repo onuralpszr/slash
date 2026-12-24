@@ -1,0 +1,5 @@
+namespace slash
+
+/// A caller passed something SAHI refuses: the Python version raises `ValueError` here.
+@derive(Eq, Show)
+pub struct BadInput { message: str }
