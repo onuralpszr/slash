@@ -1,0 +1,115 @@
+/// Reading, cutting and writing images.
+namespace slash
+
+/// Extensions SAHI looks for in a folder, without TIFF, which `image` cannot decode.
+const IMAGE_EXTENSIONS: [str; 4] = [".jpg", ".jpeg", ".png", ".bmp"]
+
+pub fn is_image_name(name: str) -> bool {
+    let lower = std.text.lower(name)
+    for e in IMAGE_EXTENSIONS { if lower.ends_with(e) { return true } }
+    false
+}
+
+/// The EXIF orientation of a JPEG, 1 to 8. Anything unreadable counts as 1, upright.
+pub fn exif_orientation(bytes: [u8]) -> u64 {
+    if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= bytes.len() && bytes[at] == 0xff {
+        let marker = bytes[at + 1]
+        let size = bytes[at + 2].to_u64() * 256 + bytes[at + 3].to_u64()
+        if marker == 0xda || size < 2 || at + 2 + size > bytes.len() { return 1 }
+        if marker == 0xe1 && size >= 16 && bytes[at + 4] == 'E' && bytes[at + 5] == 'x' && bytes[at + 6] == 'i' && bytes[at + 7] == 'f' {
+            return tiff_orientation(bytes[(at + 10)..(at + 2 + size)])
+        }
+        at += 2 + size
+    }
+    1
+}
+
+priv fn tiff_orientation(t: [u8]) -> u64 {
+    if t.len() < 8 { return 1 }
+    let little = t[0] == 'I'
+    let ifd = read_number(t, 4, 4, little)
+    if ifd + 2 > t.len() { return 1 }
+    for i in 0..read_number(t, ifd, 2, little) {
+        let entry = ifd + 2 + i * 12
+        if entry + 12 > t.len() { return 1 }
+        if read_number(t, entry, 2, little) == 0x0112 {
+            let value = read_number(t, entry + 8, 2, little)
+            return if value >= 1 && value <= 8 { value } else { 1 }
+        }
+    }
+    1
+}
+
+priv fn read_number(t: [u8], at: u64, size: u64, little: bool) -> u64 {
+    let out: u64 = 0
+    for i in 0..size { out = out * 256 + t[if little { at + size - 1 - i } else { at + i }].to_u64() }
+    out
+}
+
+/// The image turned upright according to its EXIF orientation.
+pub fn upright(move src: image.Image, orientation: u64) -> image.Image {
+    if orientation <= 1 { return src }
+    let w = src.w.to_u64()
+    let h = src.h.to_u64()
+    let turned = orientation >= 5
+    let nw = if turned { h } else { w }
+    let nh = if turned { w } else { h }
+    let pixels = Vec.zeroed_u8(w * h * 4)
+    for y in 0..nh {
+        for x in 0..nw {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - x, y),
+                3 => (w - 1 - x, h - 1 - y),
+                4 => (x, h - 1 - y),
+                5 => (y, x),
+                6 => (y, h - 1 - x),
+                7 => (w - 1 - y, h - 1 - x),
+                _ => (w - 1 - y, x),
+            }
+            for c in 0..4u64 { pixels[(y * nw + x) * 4 + c] = src.pixels[(sy * w + sx) * 4 + c] }
+        }
+    }
+    image.Image { w: nw.to_u32(), h: nh.to_u32(), pixels }
+}
+
+/// Decodes an image upright and opaque: SAHI works on RGB and drops the alpha channel.
+pub fn decode_picture(bytes: [u8]) -> image.Image fails { image.Error } {
+    let out = upright(image.decode(bytes, image.Caps { max_pixels: image.MAX_RASTER_PIXELS })?, exif_orientation(bytes))
+    let i: u64 = 3
+    while i < out.pixels.len() {
+        out.pixels[i] = 255
+        i += 4
+    }
+    out
+}
+
+pub fn read_picture(path: str) -> image.Image needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    decode_picture(std.sys.Fs.read(path)?)?
+}
+
+/// Encodes by the extension of `path`, `.jpg` with Pillow's default quality of 75.
+pub fn write_picture(path: str, picture: image.Image) needs { std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let lower = std.text.lower(path)
+    let bytes = if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        image.jpeg_encode_420(picture, 75)?
+    } else if lower.ends_with(".bmp") {
+        image.bmp_encode(picture)?
+    } else {
+        image.png_encode(picture)?
+    }
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+pub fn crop(src: image.Image, window: Window) -> image.Image {
+    let w = window.width().to_u64()
+    let h = window.height().to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let all = src.pixels.view_of()
+    for y in 0..h {
+        let from = ((window.y0.to_u64() + y) * src.w.to_u64() + window.x0.to_u64()) * 4
+        pixels.push_bytes(all[from..(from + w * 4)])
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels }
+}
