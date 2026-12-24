@@ -1,0 +1,151 @@
+/// Boxes, masks and scored predictions.
+namespace slash
+
+/// A box in pixels. `BoundingBox.new` refuses negative, inverted and non-finite coordinates.
+@derive(Copy, Eq, Show)
+pub struct BoundingBox { minx: f64, miny: f64, maxx: f64, maxy: f64 }
+
+pub fn BoundingBox.new(minx: f64, miny: f64, maxx: f64, maxy: f64) -> BoundingBox fails { BadInput } {
+    let ok = 0.0 <= minx && minx <= maxx && maxx < std.f64.INFINITY && 0.0 <= miny && miny <= maxy && maxy < std.f64.INFINITY
+    if !ok {
+        fail BadInput {
+            message: "box must be 4 finite non-negative floats with maxx >= minx and maxy >= miny: [minx, miny, maxx, maxy]",
+        }
+    }
+    BoundingBox { minx, miny, maxx, maxy }
+}
+
+pub fn BoundingBox.width(b: BoundingBox) -> f64 { b.maxx - b.minx }
+pub fn BoundingBox.height(b: BoundingBox) -> f64 { b.maxy - b.miny }
+pub fn BoundingBox.area(b: BoundingBox) -> f64 { b.width() * b.height() }
+pub fn BoundingBox.to_xywh(b: BoundingBox) -> Vec<f64> { [b.minx, b.miny, b.width(), b.height()] }
+
+pub fn BoundingBox.shifted(b: BoundingBox, dx: f64, dy: f64) -> BoundingBox fails { BadInput } {
+    BoundingBox.new(b.minx + dx, b.miny + dy, b.maxx + dx, b.maxy + dy)?
+}
+
+/// The box grown by `ratio` of its size on every side, kept inside `max_x` and `max_y` when given.
+pub fn BoundingBox.expanded(b: BoundingBox, ratio: f64, max_x: Option<f64>, max_y: Option<f64>) -> BoundingBox {
+    let dx = std.f64.trunc(b.width() * ratio)
+    let dy = std.f64.trunc(b.height() * ratio)
+    let maxx = std.f64.min(max_x ?? std.f64.INFINITY, b.maxx + dx)
+    let maxy = std.f64.min(max_y ?? std.f64.INFINITY, b.maxy + dy)
+    BoundingBox {
+        minx: std.f64.min(std.f64.max(0.0, b.minx - dx), maxx),
+        miny: std.f64.min(std.f64.max(0.0, b.miny - dy), maxy),
+        maxx,
+        maxy,
+    }
+}
+
+pub fn BoundingBox.union(a: BoundingBox, b: BoundingBox) -> BoundingBox {
+    BoundingBox {
+        minx: std.f64.min(a.minx, b.minx),
+        miny: std.f64.min(a.miny, b.miny),
+        maxx: std.f64.max(a.maxx, b.maxx),
+        maxy: std.f64.max(a.maxy, b.maxy),
+    }
+}
+
+@derive(Eq, Show)
+pub struct Category { id: i64, name: str }
+
+@derive(Copy, Eq, Show)
+pub struct Size { width: i64, height: i64 }
+
+/// One detected object. `segmentation` holds COCO polygons and is empty for a box-only prediction.
+@derive(Eq, Show)
+pub struct ObjectPrediction {
+    bbox: BoundingBox,
+    category: Category,
+    score: f64,
+    segmentation: Vec<Vec<f64>> = [],
+}
+
+/// Builds a prediction the way SAHI does: a segmentation decides the box, and the box is clamped to
+/// `[0, full]`.
+pub fn ObjectPrediction.new(
+    box: Vec<f64>,
+    move category: Category,
+    score: f64,
+    move segmentation: Vec<Vec<f64>>,
+    full: Option<Size>,
+) -> ObjectPrediction fails { BadInput } {
+    let raw = if segmentation.is_empty() {
+        if box.len() != 4 { fail BadInput { message: "you must provide a bbox or segmentation" } }
+        slash.geom.Bounds { minx: box[0], miny: box[1], maxx: box[2], maxy: box[3] }
+    } else if segmentation_bounds(segmentation) is .Some(b) {
+        b
+    } else {
+        fail BadInput { message: "Invalid segmentation mask." }
+    }
+    let minx = std.f64.max(raw.minx, 0.0)
+    let miny = std.f64.max(raw.miny, 0.0)
+    let right = std.f64.INFINITY
+    let bottom = std.f64.INFINITY
+    if full is .Some(size) {
+        right = size.width.to_f64()
+        bottom = size.height.to_f64()
+    }
+    // clamp the minima too, otherwise a box past the right or bottom edge comes out inverted
+    minx = std.f64.min(minx, right)
+    miny = std.f64.min(miny, bottom)
+    let maxx = std.f64.min(std.f64.max(raw.maxx, minx), right)
+    let maxy = std.f64.min(std.f64.max(raw.maxy, miny), bottom)
+    let name = if category.name.is_empty() { "${category.id}" } else { category.name.clone() }
+    ObjectPrediction {
+        bbox: BoundingBox.new(minx, miny, maxx, maxy)?,
+        category: Category { id: category.id, name },
+        score,
+        segmentation,
+    }
+}
+
+/// The prediction of a tile moved to its place in the full image.
+pub fn ObjectPrediction.shifted(p: ObjectPrediction, dx: f64, dy: f64, full: Size) -> ObjectPrediction fails { BadInput } {
+    if p.segmentation.is_empty() {
+        return ObjectPrediction {
+            bbox: p.bbox.shifted(dx, dy)?,
+            category: p.category.clone(),
+            score: p.score,
+            segmentation: [],
+        }
+    }
+    let moved: Vec<Vec<f64>> = []
+    for flat in p.segmentation {
+        let ring: Vec<f64> = Vec.with_capacity(flat.len())
+        for i in 0..(flat.len() / 2) {
+            ring.push(std.f64.min(flat[2 * i] + dx, full.width.to_f64()))
+            ring.push(std.f64.min(flat[2 * i + 1] + dy, full.height.to_f64()))
+        }
+        moved.push(move ring)
+    }
+    ObjectPrediction.new([], p.category.clone(), p.score, move moved, .Some(full))?
+}
+
+/// The union of two segmentations.
+pub fn merged_segmentation(a: Vec<Vec<f64>>, b: Vec<Vec<f64>>) -> Vec<Vec<f64>> {
+    let polygons = slash.geom.overlay(slash.geom.rings_from_coco(a), slash.geom.rings_from_coco(b), .Union)
+    slash.geom.to_coco(polygons, slash.geom.Point { x: 0.0, y: 0.0 })
+}
+
+/// Joins two matching predictions: boxes and masks are united, the higher score and its category win.
+pub fn ObjectPrediction.merged(a: ObjectPrediction, b: ObjectPrediction) -> ObjectPrediction {
+    let segmentation: Vec<Vec<f64>> = if a.segmentation.is_empty() || b.segmentation.is_empty() {
+        []
+    } else {
+        merged_segmentation(a.segmentation, b.segmentation)
+    }
+    ObjectPrediction {
+        bbox: a.bbox.union(b.bbox),
+        category: if a.score > b.score { a.category.clone() } else { b.category.clone() },
+        score: std.f64.max(a.score, b.score),
+        segmentation,
+    }
+}
+
+/// Drops predictions whose category is excluded by name or by id.
+pub fn filter_predictions(move predictions: Vec<ObjectPrediction>, names: Vec<str>, ids: Vec<i64>) -> Vec<ObjectPrediction> {
+    predictions.retain { p => !names.contains(p.category.name) && !ids.contains(p.category.id) }
+    predictions
+}

@@ -1,0 +1,66 @@
+/// Pixel masks and the way COCO polygons map onto them.
+namespace slash
+
+@derive(Eq)
+pub struct BoolMask { width: u64, height: u64, cells: Vec<u8> }
+
+pub fn BoolMask.empty(width: u64, height: u64) -> BoolMask {
+    BoolMask { width, height, cells: Vec.zeroed_u8(width * height) }
+}
+
+pub fn BoolMask.count(m: BoolMask) -> u64 {
+    let n: u64 = 0
+    for c in m.cells { if c != 0 { n += 1 } }
+    n
+}
+
+/// Fills the polygons: a pixel is set when its center is inside them by the even-odd rule.
+pub fn BoolMask.from_segmentation(segmentation: Vec<Vec<f64>>, width: u64, height: u64) -> BoolMask {
+    let mask = BoolMask.empty(width, height)
+    if width == 0 || height == 0 { return mask }
+    let h = height.to_f64()
+    let w = width.to_f64()
+    // each crossing flips the cells right of it, a running xor along the row then gives the inside
+    for flat in segmentation {
+        let n = flat.len() / 2
+        if n >= 3 {
+            for i in 0..n {
+                let j = if i + 1 == n { 0 } else { i + 1 }
+                let ax = flat[2 * i]
+                let ay = flat[2 * i + 1]
+                let bx = flat[2 * j]
+                let by = flat[2 * j + 1]
+                let low = std.f64.clamp(std.f64.ceil(std.f64.min(ay, by) - 0.5), 0.0, h)
+                let high = std.f64.clamp(std.f64.ceil(std.f64.max(ay, by) - 0.5), 0.0, h)
+                for row in low.to_u64()..high.to_u64() {
+                    let x = ax + (row.to_f64() + 0.5 - ay) / (by - ay) * (bx - ax)
+                    let col = std.f64.clamp(std.f64.ceil(x - 0.5), 0.0, w).to_u64()
+                    if col < width { mask.cells[row * width + col] ^= 1 }
+                }
+            }
+        }
+    }
+    for row in 0..height {
+        for col in 1..width { mask.cells[row * width + col] ^= mask.cells[row * width + col - 1] }
+    }
+    mask
+}
+
+/// The outlines of the mask along its pixel edges, so the polygon has the area of the mask.
+pub fn BoolMask.to_segmentation(m: BoolMask) -> Vec<Vec<f64>> {
+    let out: Vec<Vec<f64>> = []
+    for ring in slash.geom.trace_cells(m.cells, m.width, m.height) {
+        let flat: Vec<f64> = []
+        for p in ring {
+            flat.push(p.x)
+            flat.push(p.y)
+        }
+        if flat.len() >= 6 { out.push(move flat) }
+    }
+    out
+}
+
+/// `[xmin, ymin, xmax, ymax]` around all points, or `.None` without points.
+pub fn segmentation_bounds(segmentation: Vec<Vec<f64>>) -> Option<slash.geom.Bounds> {
+    slash.geom.bounds_of(slash.geom.rings_from_coco(segmentation))
+}
