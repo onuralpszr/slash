@@ -169,6 +169,31 @@ pub fn write_text(mut img: image.Image, text: str, x: i64, y: i64, scale: i64, c
     }
 }
 
+/// Whether the mask is a single box that does not stand upright.
+priv fn is_tilted(segmentation: Vec<Vec<f64>>) -> bool {
+    if segmentation.len() != 1 || segmentation[0].len() != 8 { return false }
+    let p = segmentation[0]
+    std.f64.abs(p[0] - p[2]) > 0.5 && std.f64.abs(p[1] - p[3]) > 0.5
+}
+
+/// Lines from corner to corner. Returns the lowest corner.
+priv fn outline(mut img: image.Image, ring: Vec<f64>, t: i64, c: Color) -> (i64, i64) {
+    let n = ring.len() / 2
+    let low: (i64, i64) = (0, std.i64.MIN)
+    for i in 0..n {
+        let k = (i + 1) % n
+        let (ax, ay, bx, by) = (ring[2 * i], ring[2 * i + 1], ring[2 * k], ring[2 * k + 1])
+        let steps = std.f64.ceil(std.f64.max(std.f64.abs(bx - ax), std.f64.abs(by - ay))).to_i64() + 1
+        for s in 0..(steps + 1) {
+            let u = s.to_f64() / steps.to_f64()
+            let (x, y) = ((ax + (bx - ax) * u).to_i64(), (ay + (by - ay) * u).to_i64())
+            fill(mut img, x - t / 2, y - t / 2, x - t / 2 + t, y - t / 2 + t, c)
+        }
+        if ay.to_i64() > low.1 { low = (ax.to_i64(), ay.to_i64()) }
+    }
+    low
+}
+
 /// `picture` with every prediction drawn on it. `only` replaces the class colors.
 pub fn predictions(
     picture: image.Image,
@@ -187,8 +212,14 @@ pub fn predictions(
         let y0 = p.bbox.miny.to_i64()
         let x1 = p.bbox.maxx.to_i64()
         let y1 = p.bbox.maxy.to_i64()
-        frame(mut img, x0, y0, x1, y1, t, c)
-        if style.drips { drip(mut img, x0, x1, y1, std.num.max((y1 - y0) / 2, 4 * t), t, c) }
+        let longest = std.num.max((y1 - y0) / 2, 4 * t)
+        if is_tilted(p.segmentation) {
+            let low = outline(mut img, p.segmentation[0], t, c)
+            if style.drips { drip(mut img, low.0 - 5 * t, low.0 + 5 * t, low.1, longest, t, c) }
+        } else {
+            frame(mut img, x0, y0, x1, y1, t, c)
+            if style.drips { drip(mut img, x0, x1, y1, longest, t, c) }
+        }
         if !style.hide_labels {
             let label = p.category.name.clone()
             if !style.hide_conf { label.push(" ${std.text.fmt_f64_fixed(p.score, 2)}") }
