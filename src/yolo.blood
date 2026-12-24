@@ -22,10 +22,11 @@ pub enum Task { Detect, Segment, Rotated }
 /// Values of a box after its class scores: 32 to mix a mask with, or the angle.
 priv fn Task.extra(t: Task) -> u64 { match t { .Detect => 0, .Segment => 32, .Rotated => 1 } }
 
-/// `threads` 0 takes one per core, up to 8. `batch` tiles go through the network together when
-/// the model allows it. `image_size` 0 takes the size the model was exported for. Of two boxes of a class that overlap by more than `iou` the better one stays.
+/// On a GPU `batch` tiles go through the network together when the model allows it. On the CPU every
+/// core works on a tile of its own, which is about twice as fast as many cores on a batch. `threads`
+/// limits the cores, 0 takes all. With `single` they share one tile, better when there is no other. `image_size` 0 takes the size the model was exported for. Of two boxes of a class that overlap by more than `iou` the better one stays.
 @derive(Copy, Eq, Show)
-pub struct Settings { cuda: bool = false, threads: i64 = 0, image_size: i64 = 0, batch: u64 = 8, iou: f64 = 0.5 }
+pub struct Settings { cuda: bool = false, single: bool = false, threads: i64 = 0, image_size: i64 = 0, batch: u64 = 8, iou: f64 = 0.5 }
 
 /// A loaded model. It stays loaded until the program ends.
 pub struct Model {
@@ -92,7 +93,8 @@ pub fn parse_size(text: str) -> (i64, i64) {
 
 pub fn Model.open(path: str, settings: Settings) -> Model needs { Runtime } fails { slash.BadInput } {
     let err = Vec.zeroed_u8(1024)
-    let handle = Runtime.open(std.bytes.of_str(path), if settings.cuda { 1 } else { 0 }, settings.threads.to_i32(), mut err)
+    let apart = !settings.cuda && !settings.single
+    let handle = Runtime.open(std.bytes.of_str(path), if settings.cuda { 1 } else { 0 }, if apart { 1 } else { settings.threads.to_i32() }, mut err)
     if handle == 0 { fail slash.BadInput { message: "cannot load $path: ${c_text(err)}" } }
     let name = metadata(handle, "task") ?? "detect"
     let task: Task = if name == "segment" { .Segment } else if name == "obb" { .Rotated } else { .Detect }
@@ -111,7 +113,7 @@ pub fn Model.open(path: str, settings: Settings) -> Model needs { Runtime } fail
     Model {
         handle,
         names: parse_names(metadata(handle, "names") ?? ""),
-        settings: Settings { batch: if dims[0] < 1 { std.num.max(settings.batch, 1u64) } else { dims[0].to_u64() }, ..settings },
+        settings: Settings { batch: if dims[0] >= 1 { dims[0].to_u64() } else if apart { 1 } else { std.num.max(settings.batch, 1u64) }, ..settings },
         dynamic,
         width: if !dynamic { dims[3] } else if settings.image_size > 0 { settings.image_size } else { own.1 },
         height: if !dynamic { dims[2] } else if settings.image_size > 0 { settings.image_size } else { own.0 },
@@ -362,8 +364,9 @@ priv struct Output { dims: Vec<i64>, values: Vec<f32>, masks: Vec<f32> }
 
 priv fn job_of(m: Model, pictures: Vec<image.Image>, batch: Vec<u64>) -> Job {
     let (iw, ih) = (pictures[batch[0]].w.to_i64(), pictures[batch[0]].h.to_i64())
-    // a model with a fixed batch size gets leftover pictures at the end, their boxes are not read
-    let count = if m.dynamic { batch.len() } else { m.settings.batch }
+    // A GPU prepares for every new batch size, which takes longer than a few tiles more. A filled batch
+    // ends with leftover pictures, their boxes are not read.
+    let count = if m.dynamic && !m.settings.cuda { batch.len() } else { m.settings.batch }
     Job { batch: batch.clone(), iw, ih, box: letterbox(iw, ih, m.width, m.height, m.dynamic), count }
 }
 
@@ -505,6 +508,30 @@ priv fn finish(m: Model, j: Job, o: Output, confidence: f64, mut out: Vec<Vec<sl
     for i in 0..found.len() { out[j.batch[i]] = found[i].clone()? }
 }
 
+/// Which jobs go one after the other: with a limit that many lanes, otherwise every job is free.
+pub fn lanes_of(jobs: u64, limit: i64) -> Vec<Vec<u64>> {
+    let n = if limit > 0 { std.num.min(limit.to_u64(), jobs) } else { jobs }
+    let out: Vec<Vec<u64>> = Vec.from_fn(n) { _ => [] }
+    for i in 0..jobs { out[i % n].push(i) }
+    out
+}
+
+/// Runs the jobs of a lane on one core.
+priv fn detect_lane(m: Model, pictures: Vec<image.Image>, jobs: Vec<Job>, lane: Vec<u64>, confidence: f64) -> Vec<(u64, Vec<slash.ObjectPrediction>)>
+    needs { Runtime }
+    fails { slash.BadInput } {
+    let out: Vec<(u64, Vec<slash.ObjectPrediction>)> = []
+    for k in lane {
+        let j = jobs[k]
+        let size = j.tile_len()
+        let input: Vec<f32> = Vec.filled(size * j.count, 0.0)
+        for i in 0..j.batch.len() { place(pictures[j.batch[i]], j.box, mut input[(i * size)..((i + 1) * size)]) }
+        let o = compute(m, j, input)?
+        for i in 0..j.batch.len() { out.push((j.batch[i], read(m, j, o, i, confidence)?)) }
+    }
+    out
+}
+
 /// While the network works on one batch, the next one is prepared and the one before is read.
 priv fn detect_all(m: Model, pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<slash.ObjectPrediction>>
     needs { Runtime, std.tasks.Tasks }
@@ -519,6 +546,13 @@ priv fn detect_all(m: Model, pictures: Vec<image.Image>, confidence: f64) -> Vec
         jobs.push(move j)
     }
     if jobs.is_empty() { return out }
+    if !m.settings.cuda && !m.settings.single {
+        let lanes = lanes_of(jobs.len(), m.settings.threads)
+        for lane in std.tasks.par_map_dynamic(lanes, 1, { lane => try detect_lane(m, pictures, jobs, lane, confidence) }) {
+            for (i, found) in lane.clone()? { out[i] = found.clone() }
+        }
+        return out
+    }
     let current: Vec<f32> = Vec.filled(most, 0.0)
     let next: Vec<f32> = Vec.filled(if jobs.len() > 1 { most } else { 0 }, 0.0)
     let done: Option<Output> = .None
