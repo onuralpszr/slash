@@ -1,0 +1,11 @@
+.blood/
+/slash
+/site/
+/runs/
+__pycache__/
+*.o
+*.obj
+*.exe
+*.dll
+*.onnx
+*.pt

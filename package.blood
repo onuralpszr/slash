@@ -1,0 +1,10 @@
+Package {
+    name: "slash"
+    version: "0.1.0"
+    entry: "slash.main"
+    deps: [Dep { name: "image", source: .Blood }]
+    ffi: Ffi {
+        symbols: ["slash_ort_*"]
+        common: Link { c_sources: ["native/ort_shim.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-O2"] }
+    }
+}
