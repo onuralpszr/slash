@@ -1,5 +1,7 @@
 # The cut
 
+![A blade cuts a motorway photo into tiles and finds the cars in each one](assets/slash.gif)
+
 **1. Slice.** The image is cut into overlapping tiles. A tile that would hang over the border is pushed back inside.
 
 **2. Hunt.** Each tile goes to the model. The whole image goes too, for the big objects no tile can hold.
