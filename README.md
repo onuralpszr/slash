@@ -40,6 +40,12 @@ Add `--device cuda` for an NVIDIA GPU. Without `--model`, SLASH marks everything
 - Slices, scores and counts COCO datasets and converts them to YOLO
 - Draws boxes that drip
 
+## ⚔️ Bloodbath
+
+<p align="center"><img src="docs/assets/bench.svg" alt="Times of SLASH and SAHI, SLASH is faster in every group" width="100%"></p>
+
+How it was measured is on the [benchmark page](https://onuralpszr.github.io/slash/benchmark/).
+
 ## 💀 What it does not do
 
 - PyTorch models without the Python bridge
@@ -49,7 +55,7 @@ Add `--device cuda` for an NVIDIA GPU. Without `--model`, SLASH marks everything
 
 ## 🧛 Docs
 
-The pages are in [docs](docs/index.md). To read them in red and black:
+Read them at **[onuralpszr.github.io/slash](https://onuralpszr.github.io/slash/)**, or on your own machine:
 
 ```bash
 uvx zensical serve

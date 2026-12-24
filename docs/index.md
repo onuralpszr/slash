@@ -26,3 +26,4 @@ yolo11n on 256 pixel tiles. The two boxes on the empty road are mistakes of the 
 - [The cut](the-cut.md): how slicing and merging work
 - [Models](models.md): YOLO in ONNX form, or any program you like
 - [COCO tools](coco.md): slice, convert, score and count datasets
+- [Bloodbath](benchmark.md): SLASH against SAHI
