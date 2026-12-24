@@ -35,14 +35,13 @@ Add `--device cuda` for an NVIDIA GPU. Without `--model`, SLASH marks everything
 ## 🫀 What it does
 
 - Cuts images into overlapping tiles and merges the results with GREEDYNMM, NMM or NMS
-- Runs YOLO detection models in ONNX form on the CPU or the GPU
-- Takes any other program as a model
+- Runs YOLO models in ONNX form on the CPU or the GPU, for boxes, masks and rotated boxes
+- Takes any other program as a model, with bridges for ultralytics and for everything SAHI can load
 - Slices, scores and counts COCO datasets and converts them to YOLO
 - Draws boxes that drip
 
 ## 💀 What it does not do
 
-- Segmentation and rotated boxes with YOLO
 - PyTorch models without the Python bridge
 - Video, TIFF, FiftyOne and mask mAP
 
