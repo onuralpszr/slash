@@ -1,10 +1,10 @@
 ---
-title: SLASH
+title: Home
 ---
 
 ![SLASH](assets/logo.svg)
 
-# Sliced inference, written in Blood
+# SLicing Aided Small-object Hunting
 
 Big image, tiny objects. A detector that sees the whole picture at once misses them. SLASH cuts the image into tiles, looks at each one up close and puts the findings back together.
 
