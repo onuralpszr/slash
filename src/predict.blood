@@ -1,0 +1,91 @@
+/// Sliced inference: cut the image, detect on every tile, move the boxes back and merge them.
+namespace slash
+
+/// Below this confidence merging would blow boxes up, so SAHI switches to NMS with IOU.
+const LOW_CONFIDENCE: f64 = 0.1
+
+@derive(Copy, Eq, Show)
+pub struct PredictOptions {
+    slices: SliceOptions = SliceOptions {},
+    postprocess: Postprocess = Postprocess {},
+    confidence: f64 = 0.25,
+    standard: bool = true,
+    sliced: bool = true,
+    force_postprocess: bool = false,
+}
+
+/// Sliced prediction for several pictures with a single call to the detector, so a model that loads
+/// slowly loads once.
+pub fn predict_pictures(pictures: Vec<image.Image>, options: PredictOptions, names: Vec<str>, ids: Vec<i64>) -> Vec<Vec<ObjectPrediction>>
+    needs { Detector }
+    fails { DetectorError, BadInput } {
+    if !options.standard && !options.sliced {
+        fail BadInput { message: "'no_standard_prediction' and 'no_sliced_prediction' cannot be True at the same time." }
+    }
+    let tiles: Vec<image.Image> = []
+    let places: Vec<(u64, Window)> = []
+    for i in 0..pictures.len() {
+        let whole = Window { x0: 0, y0: 0, x1: pictures[i].w.to_i64(), y1: pictures[i].h.to_i64() }
+        let windows: Vec<Window> = if options.sliced { slice_windows(whole.y1, whole.x1, options.slices)? } else { [] }
+        // one slice already is the standard prediction
+        if windows.is_empty() || (options.standard && windows.len() > 1) { windows.push(whole) }
+        for w in windows {
+            places.push((i, w))
+            tiles.push(crop(pictures[i], w))
+        }
+    }
+    let found = Detector.detect(tiles, options.confidence)?
+    let out: Vec<Vec<ObjectPrediction>> = []
+    for _ in 0..pictures.len() { out.push([]) }
+    for t in 0..found.len() {
+        let (i, w) = places[t]
+        let full = Size { width: pictures[i].w.to_i64(), height: pictures[i].h.to_i64() }
+        for p in filter_predictions(found[t].clone(), names, ids) {
+            out[i].push(p.shifted(w.x0.to_f64(), w.y0.to_f64(), full)?)
+        }
+    }
+    let postprocess = if options.confidence < LOW_CONFIDENCE && !options.force_postprocess {
+        Postprocess { method: .Nms, metric: .Iou, ..options.postprocess }
+    } else {
+        options.postprocess
+    }
+    if options.sliced {
+        for i in 0..out.len() { if out[i].len() > 1 { out[i] = postprocess.apply(out[i]) } }
+    }
+    out
+}
+
+/// `get_sliced_prediction` of the Python version.
+pub fn get_sliced_prediction(picture: image.Image, options: PredictOptions) -> Vec<ObjectPrediction>
+    needs { Detector }
+    fails { DetectorError, BadInput } {
+    predict_pictures([picture.clone()], options, [], [])?[0].clone()
+}
+
+/// `get_prediction` of the Python version: the whole picture at once.
+pub fn get_prediction(picture: image.Image, options: PredictOptions) -> Vec<ObjectPrediction>
+    needs { Detector }
+    fails { DetectorError, BadInput } {
+    predict_pictures([picture.clone()], PredictOptions { sliced: false, standard: true, ..options }, [], [])?[0].clone()
+}
+
+/// One prediction as a COCO result.
+pub fn ObjectPrediction.to_result(p: ObjectPrediction, image_id: Option<i64>) -> slash.coco.ResultRecord {
+    let category = slash.coco.Category { id: p.category.id, name: p.category.name.clone() }
+    let (area, box) = if p.segmentation.is_empty() {
+        (p.bbox.area(), p.bbox.to_xywh())
+    } else {
+        let a = slash.coco.Annotation.from_segmentation(p.segmentation, category, 0)
+        (a.exact_area(), a.bbox())
+    }
+    slash.coco.ResultRecord {
+        image_id,
+        bbox: box,
+        score: p.score,
+        category_id: p.category.id,
+        category_name: p.category.name.clone(),
+        segmentation: p.segmentation.clone(),
+        iscrowd: 0,
+        area: std.f64.trunc(area),
+    }
+}
