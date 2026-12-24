@@ -1,0 +1,48 @@
+[project]
+site_name = "SLASH"
+site_description = "Sliced inference, written in Blood. Experimental."
+site_author = "Onuralp SEZER"
+site_url = "https://onuralpszr.github.io/slash/"
+repo_url = "https://github.com/onuralpszr/slash"
+repo_name = "onuralpszr/slash"
+copyright = "SLASH is an experiment. Based on SAHI, MIT licensed."
+docs_dir = "docs"
+site_dir = "site"
+extra_css = ["stylesheets/blood.css"]
+
+nav = [
+  {Home = "index.md"},
+  {"First blood" = "first-blood.md"},
+  {"The cut" = "the-cut.md"},
+  {Models = "models.md"},
+  {"COCO tools" = "coco.md"},
+  {Commands = "commands.md"},
+  {Contributing = "contributing.md"},
+]
+
+[project.theme]
+language = "en"
+variant = "modern"
+logo = "assets/icon.svg"
+favicon = "assets/icon.svg"
+features = [
+  "navigation.tracking",
+  "navigation.tabs",
+  "navigation.tabs.sticky",
+  "navigation.top",
+  "navigation.footer",
+  "content.code.copy",
+  "toc.follow",
+  "search.highlight",
+]
+font.text = "Inter"
+font.code = "IBM Plex Mono"
+
+[[project.theme.palette]]
+scheme = "slate"
+primary = "custom"
+accent = "custom"
+
+[[project.extra.social]]
+icon = "fontawesome/brands/github"
+link = "https://github.com/onuralpszr/slash"
