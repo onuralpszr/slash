@@ -1,0 +1,105 @@
+{
+  "machine": "aarch64",
+  "repeat": 5,
+  "photos": 16,
+  "rows": [
+    {
+      "task": "yolo cpu 1",
+      "program": "slash onnx",
+      "median_ms": 211.6,
+      "min_ms": 200.4,
+      "max_ms": 218.2
+    },
+    {
+      "task": "yolo cpu 1",
+      "program": "sahi pytorch",
+      "median_ms": 3007.2,
+      "min_ms": 2956.0,
+      "max_ms": 3033.1
+    },
+    {
+      "task": "yolo cpu 1",
+      "program": "sahi onnx",
+      "median_ms": 2311.3,
+      "min_ms": 2217.9,
+      "max_ms": 2368.7
+    },
+    {
+      "task": "yolo cuda 1",
+      "program": "slash onnx",
+      "median_ms": 737.2,
+      "min_ms": 717.7,
+      "max_ms": 792.2
+    },
+    {
+      "task": "yolo cuda 1",
+      "program": "sahi pytorch",
+      "median_ms": 3082.7,
+      "min_ms": 3074.1,
+      "max_ms": 3148.4
+    },
+    {
+      "task": "yolo cpu 16",
+      "program": "slash onnx",
+      "median_ms": 2129.6,
+      "min_ms": 2046.3,
+      "max_ms": 2321.1
+    },
+    {
+      "task": "yolo cpu 16",
+      "program": "sahi pytorch",
+      "median_ms": 17700.2,
+      "min_ms": 17517.1,
+      "max_ms": 18287.2
+    },
+    {
+      "task": "yolo cpu 16",
+      "program": "sahi onnx",
+      "median_ms": 6939.7,
+      "min_ms": 6727.3,
+      "max_ms": 7353.9
+    },
+    {
+      "task": "yolo cuda 16",
+      "program": "slash onnx",
+      "median_ms": 1447.1,
+      "min_ms": 1419.8,
+      "max_ms": 1468.4
+    },
+    {
+      "task": "yolo cuda 16",
+      "program": "sahi pytorch",
+      "median_ms": 3929.1,
+      "min_ms": 3898.1,
+      "max_ms": 4074.5
+    },
+    {
+      "task": "coco slice",
+      "program": "slash",
+      "median_ms": 41.9,
+      "min_ms": 41.0,
+      "max_ms": 42.0
+    },
+    {
+      "task": "coco slice",
+      "program": "sahi",
+      "median_ms": 340.9,
+      "min_ms": 321.2,
+      "max_ms": 359.3
+    },
+    {
+      "task": "coco evaluate",
+      "program": "slash",
+      "median_ms": 21.7,
+      "min_ms": 20.2,
+      "max_ms": 23.5
+    },
+    {
+      "task": "coco evaluate",
+      "program": "sahi",
+      "median_ms": 1264.9,
+      "min_ms": 1233.7,
+      "max_ms": 1294.6
+    }
+  ]
+}

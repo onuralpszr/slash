@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 621" font-family="Verdana, Geneva, sans-serif" role="img" aria-label="Times of SLASH and SAHI, shorter is better">
+<rect width="1000" height="621" rx="14" fill="#160204"/>
+<g fill="#b00012"><rect width="1000" height="8" rx="4"/><path d="M24 0q4 2 5 11q-3 4 -3 6a4 4 0 0 0 8 0q0 -2 -3 -6q1 -9 5 -11z"/><path d="M62 0q4 2 5 18q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -16 5 -18z"/><path d="M100 0q4 2 5 17q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -15 5 -17z"/><path d="M138 0q4 2 5 10q-3 3 -3 5a4 4 0 0 0 8 0q0 -2 -3 -5q1 -8 5 -10z"/><path d="M176 0q4 2 5 14q-3 5 -3 7a4 4 0 0 0 8 0q0 -2 -3 -7q1 -12 5 -14z"/><path d="M214 0q4 2 5 19q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -17 5 -19z"/><path d="M252 0q4 2 5 16q-3 5 -3 8a4 4 0 0 0 8 0q0 -3 -3 -8q1 -14 5 -16z"/><path d="M290 0q4 2 5 19q-3 6 -3 10a4 4 0 0 0 8 0q0 -3 -3 -10q1 -17 5 -19z"/><path d="M328 0q4 2 5 18q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -16 5 -18z"/><path d="M366 0q4 2 5 8q-3 3 -3 4a4 4 0 0 0 8 0q0 -1 -3 -4q1 -6 5 -8z"/><path d="M404 0q4 2 5 19q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -17 5 -19z"/><path d="M442 0q4 2 5 7q-3 2 -3 4a4 4 0 0 0 8 0q0 -1 -3 -4q1 -5 5 -7z"/><path d="M480 0q4 2 5 16q-3 5 -3 8a4 4 0 0 0 8 0q0 -3 -3 -8q1 -14 5 -16z"/><path d="M518 0q4 2 5 12q-3 4 -3 6a4 4 0 0 0 8 0q0 -2 -3 -6q1 -10 5 -12z"/><path d="M556 0q4 2 5 17q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -15 5 -17z"/><path d="M594 0q4 2 5 11q-3 4 -3 6a4 4 0 0 0 8 0q0 -2 -3 -6q1 -9 5 -11z"/><path d="M632 0q4 2 5 11q-3 4 -3 5a4 4 0 0 0 8 0q0 -2 -3 -5q1 -9 5 -11z"/><path d="M670 0q4 2 5 20q-3 7 -3 10a4 4 0 0 0 8 0q0 -3 -3 -10q1 -18 5 -20z"/><path d="M708 0q4 2 5 16q-3 5 -3 8a4 4 0 0 0 8 0q0 -3 -3 -8q1 -14 5 -16z"/><path d="M746 0q4 2 5 17q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -15 5 -17z"/><path d="M784 0q4 2 5 17q-3 6 -3 9a4 4 0 0 0 8 0q0 -3 -3 -9q1 -15 5 -17z"/><path d="M822 0q4 2 5 16q-3 5 -3 8a4 4 0 0 0 8 0q0 -3 -3 -8q1 -14 5 -16z"/><path d="M860 0q4 2 5 14q-3 5 -3 7a4 4 0 0 0 8 0q0 -2 -3 -7q1 -12 5 -14z"/><path d="M898 0q4 2 5 19q-3 6 -3 10a4 4 0 0 0 8 0q0 -3 -3 -10q1 -17 5 -19z"/><path d="M936 0q4 2 5 10q-3 3 -3 5a4 4 0 0 0 8 0q0 -2 -3 -5q1 -8 5 -10z"/><path d="M974 0q4 2 5 11q-3 4 -3 6a4 4 0 0 0 8 0q0 -2 -3 -6q1 -9 5 -11z"/></g>
+<text x="24" y="70" font-size="24" font-weight="700" fill="#ff5a5a">SLASH against SAHI</text>
+<text x="24" y="92" font-size="14" fill="#d8b9b9">yolo11n on 256 pixel slices. Shorter is better, each group has its own scale. Median of 5 runs.</text>
+<text x="24" y="120" font-size="17" font-weight="700" fill="#ffdada">1 photo, CPU</text>
+<text x="24" y="147" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M146 134h13.5q3 0 3 3v10q0 3 -3 3h-13.5z" fill="#f01c28"/>
+<text x="170.5" y="147" font-size="14" font-weight="700" fill="#ffffff">212 ms</text>
+<text x="24" y="172" font-size="14" fill="#d8b9b9">SAHI, ONNX</text>
+<path d="M146 159h177.6q3 0 3 3v10q0 3 -3 3h-177.6z" fill="#8f8a8a"/>
+<text x="334.6" y="172" font-size="14" font-weight="700" fill="#ffffff">2.3 s</text>
+<text x="24" y="197" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M146 184h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="389.0" y="197" font-size="14" font-weight="700" fill="#ffffff">3.0 s</text>
+<text x="504" y="120" font-size="17" font-weight="700" fill="#ffdada">1 photo, GPU</text>
+<text x="504" y="147" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M626 134h53.2q3 0 3 3v10q0 3 -3 3h-53.2z" fill="#f01c28"/>
+<text x="690.2" y="147" font-size="14" font-weight="700" fill="#ffffff">737 ms</text>
+<text x="504" y="172" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M626 159h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="869.0" y="172" font-size="14" font-weight="700" fill="#ffffff">3.1 s</text>
+<text x="24" y="249" font-size="17" font-weight="700" fill="#ffdada">16 photos, CPU</text>
+<text x="24" y="276" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M146 263h25.3q3 0 3 3v10q0 3 -3 3h-25.3z" fill="#f01c28"/>
+<text x="182.3" y="276" font-size="14" font-weight="700" fill="#ffffff">2.1 s</text>
+<text x="24" y="301" font-size="14" fill="#d8b9b9">SAHI, ONNX</text>
+<path d="M146 288h89.1q3 0 3 3v10q0 3 -3 3h-89.1z" fill="#8f8a8a"/>
+<text x="246.1" y="301" font-size="14" font-weight="700" fill="#ffffff">6.9 s</text>
+<text x="24" y="326" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M146 313h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="389.0" y="326" font-size="14" font-weight="700" fill="#ffffff">17.7 s</text>
+<text x="504" y="249" font-size="17" font-weight="700" fill="#ffdada">16 photos, GPU</text>
+<text x="504" y="276" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M626 263h83.6q3 0 3 3v10q0 3 -3 3h-83.6z" fill="#f01c28"/>
+<text x="720.6" y="276" font-size="14" font-weight="700" fill="#ffffff">1.4 s</text>
+<text x="504" y="301" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M626 288h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="869.0" y="301" font-size="14" font-weight="700" fill="#ffffff">3.9 s</text>
+<text x="24" y="378" font-size="17" font-weight="700" fill="#ffdada">Each further photo, CPU</text>
+<text x="24" y="405" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M146 392h27.7q3 0 3 3v10q0 3 -3 3h-27.7z" fill="#f01c28"/>
+<text x="184.7" y="405" font-size="14" font-weight="700" fill="#ffffff">128 ms</text>
+<text x="24" y="430" font-size="14" fill="#d8b9b9">SAHI, ONNX</text>
+<path d="M146 417h71.0q3 0 3 3v10q0 3 -3 3h-71.0z" fill="#8f8a8a"/>
+<text x="228.0" y="430" font-size="14" font-weight="700" fill="#ffffff">309 ms</text>
+<text x="24" y="455" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M146 442h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="389.0" y="455" font-size="14" font-weight="700" fill="#ffffff">980 ms</text>
+<text x="504" y="378" font-size="17" font-weight="700" fill="#ffdada">Each further photo, GPU</text>
+<text x="504" y="405" font-size="14" fill="#d8b9b9">SLASH, ONNX</text>
+<path d="M626 392h194.1q3 0 3 3v10q0 3 -3 3h-194.1z" fill="#f01c28"/>
+<text x="831.1" y="405" font-size="14" font-weight="700" fill="#ffffff">47 ms</text>
+<text x="504" y="430" font-size="14" fill="#d8b9b9">SAHI, PyTorch</text>
+<path d="M626 417h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="869.0" y="430" font-size="14" font-weight="700" fill="#ffffff">56 ms</text>
+<text x="24" y="507" font-size="17" font-weight="700" fill="#ffdada">COCO slicing</text>
+<text x="24" y="534" font-size="14" fill="#d8b9b9">SLASH</text>
+<path d="M146 521h25.9q3 0 3 3v10q0 3 -3 3h-25.9z" fill="#f01c28"/>
+<text x="182.9" y="534" font-size="14" font-weight="700" fill="#ffffff">42 ms</text>
+<text x="24" y="559" font-size="14" fill="#d8b9b9">SAHI</text>
+<path d="M146 546h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="389.0" y="559" font-size="14" font-weight="700" fill="#ffffff">341 ms</text>
+<text x="504" y="507" font-size="17" font-weight="700" fill="#ffdada">COCO evaluation</text>
+<text x="504" y="534" font-size="14" fill="#d8b9b9">SLASH</text>
+<path d="M626 521h1.0q3 0 3 3v10q0 3 -3 3h-1.0z" fill="#f01c28"/>
+<text x="638.0" y="534" font-size="14" font-weight="700" fill="#ffffff">22 ms</text>
+<text x="504" y="559" font-size="14" fill="#d8b9b9">SAHI</text>
+<path d="M626 546h232.0q3 0 3 3v10q0 3 -3 3h-232.0z" fill="#8f8a8a"/>
+<text x="869.0" y="559" font-size="14" font-weight="700" fill="#ffffff">1.3 s</text>
+<text x="24" y="605" font-size="13" fill="#d8b9b9">Times are whole commands with startup, "each further photo" is what one more costs with the model loaded.</text>
+</svg>

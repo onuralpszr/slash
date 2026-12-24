@@ -76,7 +76,7 @@ def main() -> None:
     for round_ in range(a.repeat + 1):
         for key, command in commands.items():
             started = time.perf_counter()
-            done = subprocess.run(command, capture_output=True, text=True)
+            done = subprocess.run(command, capture_output=True, text=True, check=False)
             took = time.perf_counter() - started
             if done.returncode:
                 sys.exit(f"{key} failed:\n{done.stderr[-2000:]}")

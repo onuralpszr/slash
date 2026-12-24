@@ -17,6 +17,7 @@ nav = [
   {Models = "models.md"},
   {"COCO tools" = "coco.md"},
   {Commands = "commands.md"},
+  {Bloodbath = "benchmark.md"},
   {Contributing = "contributing.md"},
 ]
 
