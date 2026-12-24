@@ -1,6 +1,6 @@
 [project]
 site_name = "SLASH"
-site_description = "Sliced inference, written in Blood. Experimental."
+site_description = "SLicing Aided Small-object Hunting, written in Blood. Experimental."
 site_author = "Onuralp SEZER"
 site_url = "https://onuralpszr.github.io/slash/"
 repo_url = "https://github.com/onuralpszr/slash"

@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/assets/logo.svg" alt="SLASH, sliced inference written in Blood" width="860"></p>
+<p align="center"><img src="docs/assets/logo.svg" alt="SLASH, Slicing Aided Small-object Hunting" width="860"></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/language-Blood-8a0303?style=for-the-badge&labelColor=0d0001" alt="language: Blood">
@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/license-MIT-ff2020?style=for-the-badge&labelColor=0d0001" alt="license: MIT">
 </p>
 
-# 🩸 SLASH
+# 🩸 SLicing Aided Small-object Hunting
 
 Big image, tiny objects. A detector that sees the whole picture at once misses them. SLASH cuts the image into tiles, looks at each one up close and puts the findings back together.
 

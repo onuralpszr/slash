@@ -10,6 +10,8 @@
 
 **4. Clot.** An object on a cut is found twice, so matching pieces are merged.
 
+![Two tiles each find a part of a car and the parts become one box](assets/clot.svg)
+
 **5. Stain.** The result is drawn in ten shades of red, and every box drips.
 
 ---
