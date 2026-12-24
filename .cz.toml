@@ -1,0 +1,72 @@
+# Commit rules in blood. Run `cz commit` and pick your weapon.
+[tool.commitizen]
+name = "cz_customize"
+version = "0.1.0"
+tag_format = "v$version"
+version_files = ["package.blood:version", "src/main.blood:VERSION"]
+
+[tool.commitizen.customize]
+message_template = "{{type}}{% if scope %}({{scope}}){% endif %}: {{emoji}} {{subject}}"
+example = "feat(slicing): 🔪 cut images into overlapping tiles"
+schema = "<type>(<scope>): <emoji> <subject>"
+schema_pattern = "^(feat|fix|perf|refactor|test|docs|style|build|ci|chore|revert)(\\([a-z0-9-]+\\))?!?: (🩸|🔪|🗡️|🪓|⚔️|🫀|🫁|🧠|🦴|🦷|👁️|💀|☠️|🧛|🧟|🦇|💉|🩹|🔥|🥀|❤️‍🔥|🧪|⚰️) [^\\n]+(\\n[\\s\\S]*)?$"
+bump_pattern = "^(feat|fix|perf|refactor)"
+bump_map = { feat = "MINOR", fix = "PATCH", perf = "PATCH", refactor = "PATCH" }
+info = "One sentence, one blood emoji, no more. Example: fix(merge): 🩹 keep boxes that only touch"
+
+[[tool.commitizen.customize.questions]]
+type = "list"
+name = "type"
+message = "Pick your weapon"
+choices = [
+  { value = "feat", name = "feat: 🩸 fresh blood, something new" },
+  { value = "fix", name = "fix: 🩹 close a wound" },
+  { value = "perf", name = "perf: 🔥 make the blood run faster" },
+  { value = "refactor", name = "refactor: 🫀 move the organs, same body" },
+  { value = "test", name = "test: 🧪 draw a blood sample" },
+  { value = "docs", name = "docs: 🧛 tell the story" },
+  { value = "style", name = "style: 🥀 dress the corpse" },
+  { value = "build", name = "build: 🦴 bones, packages and tools" },
+  { value = "ci", name = "ci: 🦇 what flies at night" },
+  { value = "chore", name = "chore: 💀 bury the leftovers" },
+  { value = "revert", name = "revert: 🧟 bring back the dead" },
+]
+
+[[tool.commitizen.customize.questions]]
+type = "list"
+name = "emoji"
+message = "Pick your blood"
+choices = [
+  { value = "🩸", name = "🩸 blood" },
+  { value = "🔪", name = "🔪 slicing" },
+  { value = "🗡️", name = "🗡️ one clean cut" },
+  { value = "🪓", name = "🪓 removing" },
+  { value = "⚔️", name = "⚔️ benchmark" },
+  { value = "🫀", name = "🫀 core" },
+  { value = "🫁", name = "🫁 images" },
+  { value = "🧠", name = "🧠 models" },
+  { value = "🦴", name = "🦴 build and packages" },
+  { value = "🦷", name = "🦷 geometry" },
+  { value = "👁️", name = "👁️ prediction and drawing" },
+  { value = "💀", name = "💀 chores" },
+  { value = "☠️", name = "☠️ breaking change" },
+  { value = "🧛", name = "🧛 docs" },
+  { value = "🧟", name = "🧟 revert" },
+  { value = "🦇", name = "🦇 ci" },
+  { value = "💉", name = "💉 datasets" },
+  { value = "🩹", name = "🩹 fix" },
+  { value = "🔥", name = "🔥 speed" },
+  { value = "🥀", name = "🥀 looks" },
+  { value = "🧪", name = "🧪 tests" },
+  { value = "⚰️", name = "⚰️ legal and releases" },
+]
+
+[[tool.commitizen.customize.questions]]
+type = "input"
+name = "scope"
+message = "Where does it bleed? (slicing, merge, coco, yolo, docs, or empty)"
+
+[[tool.commitizen.customize.questions]]
+type = "input"
+name = "subject"
+message = "One sentence, small first letter, no dot"
