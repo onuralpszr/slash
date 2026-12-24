@@ -1,0 +1,174 @@
+/// Combines the overlapping predictions of neighbouring slices: NMS, NMM and greedy NMM.
+///
+/// Overlaps are computed in `f32`, like the arrays of the Python version, so a pair that sits right
+/// on the threshold is decided the same way.
+namespace slash
+
+@derive(Copy, Eq, Show)
+pub enum Metric { Iou, Ios }
+
+@derive(Copy, Eq, Show)
+pub enum Method { GreedyNmm, Nmm, Nms }
+
+pub fn Metric.parse(text: str) -> Metric fails { BadInput } {
+    let name = std.text.upper(text.trim())
+    if name == "IOU" { .Iou } else if name == "IOS" { .Ios } else {
+        fail BadInput { message: "Unknown match_metric '$text'. Choose from IOU, IOS" }
+    }
+}
+
+pub fn Method.parse(text: str) -> Method fails { BadInput } {
+    if text == "GREEDYNMM" { .GreedyNmm } else if text == "NMM" { .Nmm } else if text == "NMS" { .Nms } else {
+        fail BadInput { message: "postprocess_type should be one of GREEDYNMM, NMM, NMS but given as $text" }
+    }
+}
+
+/// One row of the matching input.
+@derive(Copy)
+pub struct Row { x1: f32, y1: f32, x2: f32, y2: f32, score: f32, category: i64 }
+
+/// A kept prediction and the ones that go into it.
+@derive(Eq, Show)
+pub struct Group { keep: u64, merge: Vec<u64> }
+
+pub fn Row.of(p: ObjectPrediction) -> Row {
+    Row {
+        x1: p.bbox.minx.to_f32(),
+        y1: p.bbox.miny.to_f32(),
+        x2: p.bbox.maxx.to_f32(),
+        y2: p.bbox.maxy.to_f32(),
+        score: p.score.to_f32(),
+        category: p.category.id,
+    }
+}
+
+@inline
+pub fn overlap(a: Row, b: Row, metric: Metric) -> f32 {
+    let left = if a.x1 > b.x1 { a.x1 } else { b.x1 }
+    let top = if a.y1 > b.y1 { a.y1 } else { b.y1 }
+    let right = if a.x2 < b.x2 { a.x2 } else { b.x2 }
+    let bottom = if a.y2 < b.y2 { a.y2 } else { b.y2 }
+    if right <= left || bottom <= top { return 0.0 }
+    let inter = (right - left) * (bottom - top)
+    let area_a = (a.x2 - a.x1) * (a.y2 - a.y1)
+    let area_b = (b.x2 - b.x1) * (b.y2 - b.y1)
+    let base = match metric {
+        .Iou => area_a + area_b - inter,
+        .Ios => if area_a < area_b { area_a } else { area_b },
+    }
+    if base > 0.0 { inter / base } else { 0.0 }
+}
+
+priv fn compare(a: f32, b: f32) -> Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+
+/// `members` by score, high to low. Equal scores go by x1, y1, x2, y2 and then by position.
+priv fn by_score(rows: Vec<Row>, move members: Vec<u64>) -> Vec<u64> {
+    members.sort_by { i, j =>
+        let a = rows[i]
+        let b = rows[j]
+        let keys: [Ordering; 5] = [
+            compare(b.score, a.score), compare(a.x1, b.x1), compare(a.y1, b.y1), compare(a.x2, b.x2), compare(a.y2, b.y2),
+        ]
+        let out: Ordering = i.cmp(j)
+        for k in 0..5u64 {
+            if !(keys[4 - k] is .Equal) { out = keys[4 - k] }
+        }
+        out
+    }
+    members
+}
+
+/// Matches `members` of `rows`. NMS and greedy NMM only match against the kept box, NMM also through
+/// the boxes that joined it.
+priv fn group(rows: Vec<Row>, members: Vec<u64>, method: Method, metric: Metric, threshold: f32) -> Vec<Group> {
+    let order = by_score(rows, members.clone())
+    let n = order.len()
+    // the group a box belongs to, by position in `order`
+    let group_of: Vec<u64> = Vec.filled(n, std.u64.MAX)
+    let groups: Vec<Group> = []
+    if method is .Nmm {
+        // merged boxes are listed by their position in the input
+        let ranks: Vec<u64> = Vec.from_fn(n) { i => i }
+        ranks.sort_by { a, b => order[a].cmp(order[b]) }
+        for i in 0..n {
+            if group_of[i] == std.u64.MAX {
+                group_of[i] = groups.len()
+                groups.push(Group { keep: order[i], merge: [] })
+            }
+            let current = rows[order[i]]
+            for j in ranks {
+                if group_of[j] == std.u64.MAX && overlap(current, rows[order[j]], metric) >= threshold {
+                    group_of[j] = group_of[i]
+                    groups[group_of[i]].merge.push(order[j])
+                }
+            }
+        }
+        return groups
+    }
+    for i in 0..n {
+        if group_of[i] == std.u64.MAX {
+            let merge: Vec<u64> = []
+            let current = rows[order[i]]
+            for j in (i + 1)..n {
+                if group_of[j] == std.u64.MAX && overlap(current, rows[order[j]], metric) >= threshold {
+                    group_of[j] = i
+                    merge.push(order[j])
+                }
+            }
+            groups.push(Group { keep: order[i], merge })
+        }
+    }
+    groups
+}
+
+/// Groups all rows, per category unless `class_agnostic`.
+pub fn match_rows(rows: Vec<Row>, method: Method, metric: Metric, threshold: f64, class_agnostic: bool) -> Vec<Group> {
+    let all: Vec<u64> = Vec.from_fn(rows.len()) { i => i }
+    if class_agnostic { return group(rows, all, method, metric, threshold.to_f32()) }
+    all.sort_by { a, b =>
+        let first = rows[a].category.cmp(rows[b].category)
+        if first is .Equal { a.cmp(b) } else { first }
+    }
+    let out: Vec<Group> = []
+    let start: u64 = 0
+    while start < all.len() {
+        let end = start
+        while end < all.len() && rows[all[end]].category == rows[all[start]].category { end += 1 }
+        for g in move group(rows, all.slice(start, end), method, metric, threshold.to_f32()) { out.push(move g) }
+        start = end
+    }
+    if method is .Nms {
+        // positions break ties, so the sort keeps the category order of equal scores
+        let ranked: Vec<(u64, u64)> = Vec.from_fn(out.len()) { i => (i, out[i].keep) }
+        ranked.sort_by { a, b =>
+            let first = compare(rows[b.1].score, rows[a.1].score)
+            if first is .Equal { a.0.cmp(b.0) } else { first }
+        }
+        let sorted: Vec<Group> = []
+        for r in ranked { sorted.push(out[r.0].clone()) }
+        return sorted
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub struct Postprocess {
+    method: Method = .GreedyNmm,
+    metric: Metric = .Ios,
+    threshold: f64 = 0.5,
+    class_agnostic: bool = false,
+}
+
+pub fn Postprocess.apply(options: Postprocess, predictions: [ObjectPrediction]) -> Vec<ObjectPrediction> {
+    let rows: Vec<Row> = Vec.with_capacity(predictions.len())
+    for p in predictions { rows.push(Row.of(p)) }
+    let out: Vec<ObjectPrediction> = []
+    for g in match_rows(rows, options.method, options.metric, options.threshold, options.class_agnostic) {
+        let kept = predictions[g.keep].clone()
+        if !(options.method is .Nms) {
+            for i in g.merge { kept = kept.merged(predictions[i]) }
+        }
+        out.push(move kept)
+    }
+    out
+}

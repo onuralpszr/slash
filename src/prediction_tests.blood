@@ -1,0 +1,60 @@
+namespace slash.prediction_tests
+
+priv fn at(x: f64, y: f64, s: f64, score: f64, id: i64) -> slash.ObjectPrediction {
+    slash.ObjectPrediction {
+        bbox: slash.BoundingBox { minx: x, miny: y, maxx: x + s, maxy: y + s },
+        category: slash.Category { id, name: "c$id" },
+        score,
+    }
+}
+
+test "boxes refuse bad coordinates" {
+    assert (try slash.BoundingBox.new(5.0, 0.0, 1.0, 1.0)).is_err()
+    assert (try slash.BoundingBox.new(-1.0, 0.0, 1.0, 1.0)).is_err()
+    assert (try slash.BoundingBox.new(0.0, std.f64.NAN, 1.0, 1.0)).is_err()
+    assert slash.BoundingBox.new(10.0, 20.0, 50.0, 80.0)?.area() == 2400.0
+}
+
+test "greedy merging takes direct matches, NMM follows the chain" {
+    // a overlaps b, b overlaps c, a does not overlap c
+    let chain = [at(0.0, 0.0, 10.0, 0.9, 1), at(4.0, 0.0, 10.0, 0.8, 1), at(10.0, 0.0, 10.0, 0.7, 1)]
+    let options = slash.Postprocess { metric: .Ios, threshold: 0.3 }
+    let greedy = options.apply(chain)
+    assert greedy.len() == 2 && greedy[0].bbox.maxx == 14.0
+    let all = (slash.Postprocess { method: .Nmm, ..options }).apply(chain)
+    assert all.len() == 1 && all[0].bbox.maxx == 20.0 && all[0].score == 0.9
+    let nms = (slash.Postprocess { method: .Nms, ..options }).apply(chain)
+    assert nms.len() == 2 && nms[0].bbox.maxx == 10.0
+}
+
+test "categories only mix when class agnostic" {
+    let pair = [at(0.0, 0.0, 10.0, 0.6, 2), at(0.0, 0.0, 10.0, 0.9, 1)]
+    assert slash.Postprocess {}.apply(pair).len() == 2
+    let one = (slash.Postprocess { class_agnostic: true }).apply(pair)
+    assert one.len() == 1 && one[0].category.id == 1
+}
+
+test "a shifted mask moves its box and stays inside the image" {
+    let full = slash.Size { width: 100, height: 100 }
+    let p = slash.ObjectPrediction.new([], slash.Category { id: 3, name: "" }, 0.5, [[1.0, 1.0, 9.0, 1.0, 9.0, 9.0, 1.0, 9.0]], .None)?
+    assert p.category.name == "3"
+    let q = p.shifted(95.0, 10.0, full)?
+    assert q.bbox == slash.BoundingBox { minx: 96.0, miny: 11.0, maxx: 100.0, maxy: 19.0 }
+}
+
+test "merged masks are united" {
+    let a = slash.ObjectPrediction { segmentation: [[0.0, 0.0, 10.0, 0.0, 10.0, 10.0, 0.0, 10.0]], ..at(0.0, 0.0, 10.0, 0.5, 1) }
+    let b = slash.ObjectPrediction { segmentation: [[5.0, 0.0, 15.0, 0.0, 15.0, 10.0, 5.0, 10.0]], ..at(5.0, 0.0, 10.0, 0.6, 1) }
+    let m = a.merged(b)
+    assert m.segmentation.len() == 1
+    assert slash.BoolMask.from_segmentation(m.segmentation, 20, 12).count() == 150
+}
+
+test "a mask survives the trip through polygons" (seed: u64, mut random: std.Tape) {
+    let w = 1 + random.pick(12)
+    let h = 1 + random.pick(12)
+    let mask = slash.BoolMask.empty(w, h)
+    for i in 0..(w * h) { mask.cells[i] = random.pick(2).to_u8() }
+    let back = slash.BoolMask.from_segmentation(mask.to_segmentation(), w, h)
+    assert back == mask
+}
