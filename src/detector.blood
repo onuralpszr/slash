@@ -1,0 +1,143 @@
+/// Where predictions come from. Blood has no YOLO runtime, so a model is a service with two layers:
+/// `Detector.Command` hands the tiles to any program, `Detector.Bleeding` finds red blobs on its own.
+namespace slash
+
+@derive(Eq, Show)
+pub struct DetectorError { message: str }
+
+pub service Detector {
+    /// The predictions of each picture, in its own coordinates.
+    fn detect(pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<ObjectPrediction>> fails { DetectorError };
+}
+
+/// Marks connected regions of blood red, each one with its mask. Good for demos and tests.
+pub layer Detector.Bleeding: Detector {
+    fn detect(pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<ObjectPrediction>> fails { DetectorError } {
+        let out: Vec<Vec<ObjectPrediction>> = []
+        for p in pictures { out.push(find_blood(p, confidence)) }
+        out
+    }
+}
+
+priv fn is_blood(r: u8, g: u8, b: u8) -> bool {
+    let red = r.to_u32()
+    red >= 90 && red > 2 * g.to_u32() && red > 2 * b.to_u32()
+}
+
+/// Regions of at least 16 red pixels. The score is the mean redness, `1 - max(g, b) / r`.
+pub fn find_blood(p: image.Image, confidence: f64) -> Vec<ObjectPrediction> {
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let open = Vec.zeroed_u8(w * h)
+    for i in 0..(w * h) {
+        if is_blood(p.pixels[i * 4], p.pixels[i * 4 + 1], p.pixels[i * 4 + 2]) { open[i] = 1 }
+    }
+    let out: Vec<ObjectPrediction> = []
+    let stack: Vec<u64> = []
+    let pool: Vec<u64> = []
+    for start in 0..(w * h) {
+        if open[start] == 1 {
+            open[start] = 0
+            stack.push(start)
+            pool.clear()
+            let score: f64 = 0.0
+            let (x0, y0, x1, y1) = (w, h, 0u64, 0u64)
+            while (try stack.pop()).ok() is .Some(i) {
+                pool.push(i)
+                let x = i % w
+                let y = i / w
+                x0 = std.num.min(x0, x)
+                y0 = std.num.min(y0, y)
+                x1 = std.num.max(x1, x + 1)
+                y1 = std.num.max(y1, y + 1)
+                let other = std.num.max(p.pixels[i * 4 + 1], p.pixels[i * 4 + 2])
+                score += 1.0 - other.to_f64() / p.pixels[i * 4].to_f64()
+                if x > 0 && open[i - 1] == 1 { open[i - 1] = 0; stack.push(i - 1) }
+                if x + 1 < w && open[i + 1] == 1 { open[i + 1] = 0; stack.push(i + 1) }
+                if y > 0 && open[i - w] == 1 { open[i - w] = 0; stack.push(i - w) }
+                if y + 1 < h && open[i + w] == 1 { open[i + w] = 0; stack.push(i + w) }
+            }
+            score = score / pool.len().to_f64()
+            if pool.len() >= 16 && score >= confidence {
+                let mask = BoolMask.empty(x1 - x0, y1 - y0)
+                for i in pool { mask.cells[(i / w - y0) * mask.width + i % w - x0] = 1 }
+                let segmentation: Vec<Vec<f64>> = []
+                for flat in mask.to_segmentation() {
+                    let moved: Vec<f64> = []
+                    for k in 0..flat.len() { moved.push(flat[k] + (if k % 2 == 0 { x0 } else { y0 }).to_f64()) }
+                    segmentation.push(move moved)
+                }
+                out.push(ObjectPrediction {
+                    bbox: BoundingBox { minx: x0.to_f64(), miny: y0.to_f64(), maxx: x1.to_f64(), maxy: y1.to_f64() },
+                    category: Category { id: 0, name: "blood" },
+                    score,
+                    segmentation,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// What the program of `Detector.Command` reads: the JSON file named by its last argument.
+@derive(std.Json)
+pub struct DetectRequest { images: Vec<str>, confidence: f64 }
+
+/// What it writes to stdout: one list per image.
+@derive(std.Json)
+pub struct DetectAnswer {
+    bbox: Vec<f64>,
+    score: f64,
+    category_id: i64,
+    category_name: str = "",
+    segmentation: Vec<Vec<f64>> = [],
+}
+
+/// Runs `command` once per call with the tiles as PNG files in a fresh folder under `scratch`.
+pub layer Detector.Command(move command: Vec<str>, move scratch: str): Detector needs { std.sys.Fs, std.sys.Process } {
+    fn detect(pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<ObjectPrediction>> fails { DetectorError } {
+        let result = try { ask_command(command, scratch, pictures, confidence)? } catch {
+            std.sys.IoError { path, .. } => fail DetectorError { message: "cannot run the detector: $path" },
+            std.sys.Nonzero { output } => fail DetectorError { message: "the detector failed:\n${output.stderr}" },
+            std.json.Bad { .. } => fail DetectorError { message: "the detector did not answer with JSON predictions" },
+            image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => fail DetectorError { message: "cannot write a tile" },
+            BadInput { message } => fail DetectorError { message },
+        }
+        result
+    }
+}
+
+priv fn ask_command(command: [str], scratch: str, pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<ObjectPrediction>>
+    needs { std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError, std.sys.Nonzero, std.json.Bad, image.Error, BadInput } {
+    std.sys.Fs.make_dir_all(scratch)?
+    let request = DetectRequest { images: [], confidence }
+    for i in 0..pictures.len() {
+        let path = std.path.join(scratch, "tile_$i.png")
+        write_picture(path, pictures[i])?
+        request.images.push(path)
+    }
+    let request_path = std.path.join(scratch, "request.json")
+    std.sys.Fs.write_atomic(request_path, std.json.encode(request))?
+    let run = std.sys.command(command[0])
+    for i in 1..command.len() { run.args.push(command[i].clone()) }
+    run.args.push(request_path)
+    let answer = std.json.decode<Vec<Vec<DetectAnswer>>>(std.sys.Process.run(run)?.stdout)?
+    std.sys.Fs.remove_tree(scratch)?
+    if answer.len() != pictures.len() {
+        fail BadInput { message: "the detector answered for ${answer.len()} of ${pictures.len()} images" }
+    }
+    let out: Vec<Vec<ObjectPrediction>> = []
+    for i in 0..answer.len() {
+        let list: Vec<ObjectPrediction> = []
+        let full = Size { width: pictures[i].w.to_i64(), height: pictures[i].h.to_i64() }
+        for a in answer[i] {
+            if a.score >= confidence {
+                let category = Category { id: a.category_id, name: a.category_name.clone() }
+                list.push(ObjectPrediction.new(a.bbox, category, a.score, a.segmentation.clone(), .Some(full))?)
+            }
+        }
+        out.push(move list)
+    }
+    out
+}
