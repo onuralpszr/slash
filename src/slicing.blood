@@ -1,0 +1,117 @@
+/// Tile layout: which windows an image is cut into.
+namespace slash
+
+@derive(Copy, Eq, Show)
+pub struct Window { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+pub fn Window.width(w: Window) -> i64 { w.x1 - w.x0 }
+pub fn Window.height(w: Window) -> i64 { w.y1 - w.y0 }
+
+/// Slice size and overlap ratios. With a zero height or width the size is picked from the image.
+@derive(Copy, Eq, Show)
+pub struct SliceOptions {
+    height: i64 = 0,
+    width: i64 = 0,
+    overlap_height_ratio: f64 = 0.2,
+    overlap_width_ratio: f64 = 0.2,
+    auto_resolution: bool = true,
+}
+
+/// Overlap and size of the slices, in pixels.
+@derive(Copy, Eq, Show)
+pub struct SliceParams { x_overlap: i64, y_overlap: i64, width: i64, height: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum Orientation { Vertical, Horizontal, Square }
+
+pub fn Orientation.of(width: i64, height: i64) -> Orientation {
+    if width < height { .Vertical } else if width > height { .Horizontal } else { .Square }
+}
+
+/// The largest `n` with `2^n < resolution`, or -1.
+pub fn resolution_factor(resolution: i64) -> i64 {
+    let power: i64 = 1
+    let exponent: i64 = 0
+    while power < resolution {
+        power *= 2
+        exponent += 1
+    }
+    exponent - 1
+}
+
+/// Slice parameters picked from the image size: small images stay whole, larger ones are cut finer.
+pub fn auto_slice_params(height: i64, width: i64) -> SliceParams {
+    let factor = resolution_factor(height * width)
+    if factor <= 18 {
+        return SliceParams { x_overlap: width, y_overlap: height, width, height }
+    }
+    let (slide, ratio) = if factor < 21 { (1i64, 0.8f64) } else if factor < 24 { (2i64, 0.4f64) } else { (4i64, 0.4f64) }
+    let (rows, cols) = match Orientation.of(width, height) {
+        .Vertical => (slide, slide * 2),
+        .Horizontal => (slide * 2, slide),
+        .Square => (slide, slide),
+    }
+    let slice_height = height / cols
+    let slice_width = width / rows
+    SliceParams {
+        x_overlap: (slice_width.to_f64() * ratio).to_i64(),
+        y_overlap: (slice_height.to_f64() * ratio).to_i64(),
+        width: slice_width,
+        height: slice_height,
+    }
+}
+
+priv fn check_ratio(ratio: f64) fails { BadInput } {
+    if !(ratio >= 0.0 && ratio < 1.0) {
+        fail BadInput { message: "Overlap ratio must be at least 0.0 and less than 1.0, got $ratio" }
+    }
+}
+
+/// The windows that cover a `width` by `height` image, row by row. Windows at the right and bottom
+/// edge are moved back inside, so every window has the full size when the image allows it.
+pub fn slice_windows(height: i64, width: i64, options: SliceOptions) -> Vec<Window> fails { BadInput } {
+    // a negative size never moves the window forward, so the loop below would not end
+    if options.height < 0 || options.width < 0 {
+        fail BadInput { message: "Slice size can not be negative" }
+    }
+    let params = if options.height > 0 && options.width > 0 {
+        check_ratio(options.overlap_height_ratio)?
+        check_ratio(options.overlap_width_ratio)?
+        SliceParams {
+            x_overlap: (options.overlap_width_ratio * options.width.to_f64()).to_i64(),
+            y_overlap: (options.overlap_height_ratio * options.height.to_f64()).to_i64(),
+            width: options.width,
+            height: options.height,
+        }
+    } else if options.auto_resolution {
+        auto_slice_params(height, width)
+    } else {
+        fail BadInput { message: "Compute type is not auto and slice width and height are not provided." }
+    }
+    let out: Vec<Window> = []
+    let y_min: i64 = 0
+    let y_max: i64 = 0
+    while y_max < height {
+        let x_min: i64 = 0
+        let x_max: i64 = 0
+        y_max = y_min + params.height
+        while x_max < width {
+            x_max = x_min + params.width
+            if y_max > height || x_max > width {
+                x_max = std.num.min(width, x_max)
+                y_max = std.num.min(height, y_max)
+                x_min = std.num.max(0i64, x_max - params.width)
+                y_min = std.num.max(0i64, y_max - params.height)
+            }
+            out.push(Window { x0: x_min, y0: y_min, x1: x_max, y1: y_max })
+            x_min = x_max - params.x_overlap
+        }
+        y_min = y_max - params.y_overlap
+    }
+    out
+}
+
+/// Whether a COCO box `[x, y, w, h]` overlaps the window. Touching edges do not count.
+pub fn overlaps_window(x: f64, y: f64, w: f64, h: f64, window: Window) -> bool {
+    x < window.x1.to_f64() && y < window.y1.to_f64() && x + w > window.x0.to_f64() && y + h > window.y0.to_f64()
+}

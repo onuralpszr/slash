@@ -1,0 +1,40 @@
+namespace slash.slicing_tests
+
+test "512 slices of a 1024 image" {
+    let got = slash.slice_windows(1024, 1024, slash.SliceOptions { height: 512, width: 512 })?
+    assert got.len() == 9
+    assert got[0] == slash.Window { x0: 0, y0: 0, x1: 512, y1: 512 }
+    assert got[2] == slash.Window { x0: 512, y0: 0, x1: 1024, y1: 512 }
+    assert got[8] == slash.Window { x0: 512, y0: 512, x1: 1024, y1: 1024 }
+}
+
+test "a small image stays whole" {
+    let got = slash.slice_windows(300, 400, slash.SliceOptions {})?
+    assert got == [slash.Window { x0: 0, y0: 0, x1: 400, y1: 300 }]
+}
+
+test "bad sizes and ratios are refused" {
+    assert (try slash.slice_windows(10, 10, slash.SliceOptions { height: -1, width: 5 })).is_err()
+    assert (try slash.slice_windows(10, 10, slash.SliceOptions { height: 5, width: 5, overlap_width_ratio: 1.0 })).is_err()
+    assert (try slash.slice_windows(10, 10, slash.SliceOptions { auto_resolution: false })).is_err()
+}
+
+test "windows cover the image and stay inside it" (seed: u64, mut random: std.Tape) {
+    let height = 1 + random.pick(90).to_i64()
+    let width = 1 + random.pick(90).to_i64()
+    let size_h = 4 + random.pick(60).to_i64()
+    let size_w = 4 + random.pick(60).to_i64()
+    let ratio = random.pick(80).to_f64() / 100.0
+    let got = slash.slice_windows(height, width, slash.SliceOptions {
+        height: size_h, width: size_w, overlap_height_ratio: ratio, overlap_width_ratio: ratio,
+    })?
+    let covered: Vec<bool> = Vec.filled((height * width).to_u64(), false)
+    for w in got {
+        assert w.x0 >= 0 && w.y0 >= 0 && w.x1 <= width && w.y1 <= height
+        assert w.width() == std.num.min(size_w, width) && w.height() == std.num.min(size_h, height)
+        for y in w.y0..w.y1 {
+            for x in w.x0..w.x1 { covered[(y * width + x).to_u64()] = true }
+        }
+    }
+    assert !covered.contains(false)
+}
