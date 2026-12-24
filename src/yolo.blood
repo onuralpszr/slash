@@ -1,0 +1,385 @@
+/// YOLO detection models in ONNX form. ONNX Runtime computes the network, everything around it is
+/// here: resizing and padding a tile, reading the output, dropping duplicates, scaling back.
+namespace slash.yolo
+
+pub shareable extern service Runtime {
+    priv fn open(path: [u8], cuda: i32, threads: i32, mut err: [u8]) -> u64 = "slash_ort_open"
+    priv fn close(model: u64) = "slash_ort_close"
+    priv fn input_shape(model: u64, mut dims: [i64]) -> i32 = "slash_ort_input_shape"
+    priv fn metadata(model: u64, key: [u8], mut out: [u8]) -> i64 = "slash_ort_metadata"
+    priv fn run(model: u64, input: [f32], dims: [i64], mut out_dims: [i64], mut err: [u8]) -> u64 = "slash_ort_run"
+    priv fn output(model: u64, output: u64, mut out: [f32]) -> i32 = "slash_ort_output"
+}
+
+/// The most boxes ultralytics returns for a picture.
+const MAX_DETECTIONS: u64 = 1000
+const PADDING: u8 = 114
+
+/// `threads` 0 takes one per core, up to 8. `batch` tiles go through the network together when
+/// the model allows it. Of two boxes of a class that overlap by more than `iou` the better one stays.
+@derive(Copy, Eq, Show)
+pub struct Settings { cuda: bool = false, threads: i64 = 0, image_size: i64 = 640, batch: u64 = 8, iou: f64 = 0.5 }
+
+/// A loaded model. It stays loaded until the program ends.
+pub struct Model {
+    priv handle: u64,
+    names: Vec<str>,
+    settings: Settings,
+    /// Whether the model takes any width and height, or only `width` by `height`.
+    dynamic: bool,
+    width: i64,
+    height: i64,
+    end2end: bool,
+}
+
+priv fn c_text(bytes: Vec<u8>) -> str {
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != 0 { end += 1 }
+    std.text.from_utf8(bytes.slice(0, end)) ?? "unknown error"
+}
+
+priv fn metadata(handle: u64, key: str) -> Option<str> needs { Runtime } {
+    let out = Vec.zeroed_u8(1 << 20)
+    let n = Runtime.metadata(handle, std.bytes.of_str(key), mut out)
+    if n < 0 { return .None }
+    (try std.text.from_utf8(out.slice(0, n.to_u64()))).ok()
+}
+
+/// The class names from `{0: 'person', 1: 'bicycle'}`, the way ultralytics stores them.
+pub fn parse_names(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let b = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < b.len() {
+        if b[i] == '\'' || b[i] == '"' {
+            let quote = b[i]
+            let name: Vec<u8> = []
+            i += 1
+            while i < b.len() && b[i] != quote {
+                if b[i] == '\\' && i + 1 < b.len() { i += 1 }
+                name.push(b[i])
+                i += 1
+            }
+            out.push(std.text.from_utf8(name) ?? "")
+        }
+        i += 1
+    }
+    out
+}
+
+pub fn Model.open(path: str, settings: Settings) -> Model needs { Runtime } fails { slash.BadInput } {
+    let err = Vec.zeroed_u8(1024)
+    let handle = Runtime.open(std.bytes.of_str(path), if settings.cuda { 1 } else { 0 }, settings.threads.to_i32(), mut err)
+    if handle == 0 { fail slash.BadInput { message: "cannot load $path: ${c_text(err)}" } }
+    let task = metadata(handle, "task") ?? "detect"
+    let dims: Vec<i64> = [0, 0, 0, 0]
+    let problem = if task != "detect" {
+        "only detection models are supported, this one is for '$task'"
+    } else if Runtime.input_shape(handle, mut dims) == 0 || dims[1] != 3 {
+        "the input is not a float image with 3 channels"
+    } else { "" }
+    if !problem.is_empty() {
+        Runtime.close(handle)
+        fail slash.BadInput { message: "cannot use $path: $problem" }
+    }
+    let dynamic = dims[2] < 1 || dims[3] < 1
+    Model {
+        handle,
+        names: parse_names(metadata(handle, "names") ?? ""),
+        settings: Settings { batch: if dims[0] < 1 { std.num.max(settings.batch, 1u64) } else { dims[0].to_u64() }, ..settings },
+        dynamic,
+        width: if dynamic { settings.image_size } else { dims[3] },
+        height: if dynamic { settings.image_size } else { dims[2] },
+        end2end: (metadata(handle, "end2end") ?? "") == "True",
+    }
+}
+
+/// How a tile sits in the network input: resized to `w` by `h`, `left` and `top` pixels of padding.
+@derive(Copy, Eq, Show)
+pub struct Letterbox { width: i64, height: i64, w: i64, h: i64, left: i64, top: i64 }
+
+/// Python's `round`.
+priv fn round(x: f64) -> i64 { std.f64.round_ties_even(x).to_i64() }
+
+/// The place of an `iw` by `ih` tile in a `width` by `height` input. `tight` cuts the padding down to
+/// what a multiple of 32 needs.
+pub fn letterbox(iw: i64, ih: i64, width: i64, height: i64, tight: bool) -> Letterbox {
+    let r = std.f64.min(height.to_f64() / ih.to_f64(), width.to_f64() / iw.to_f64())
+    let w = std.num.max(round(iw.to_f64() * r), 1i64)
+    let h = std.num.max(round(ih.to_f64() * r), 1i64)
+    let dw = if tight { (width - w) % 32 } else { width - w }
+    let dh = if tight { (height - h) % 32 } else { height - h }
+    Letterbox {
+        width: w + dw, height: h + dh, w, h,
+        left: round(dw.to_f64() / 2.0 - 0.1), top: round(dh.to_f64() / 2.0 - 0.1),
+    }
+}
+
+/// For each target position the two source positions and their weights, which add up to 2048.
+@derive(Copy)
+priv struct Blend { a: u64, b: u64, wa: i32, wb: i32 }
+
+priv fn blends(from: i64, to: i64) -> Vec<Blend> {
+    let scale = from.to_f64() / to.to_f64()
+    let out: Vec<Blend> = Vec.with_capacity(to.to_u64())
+    for d in 0..to {
+        let at = ((d.to_f64() + 0.5) * scale - 0.5).to_f32()
+        let low = std.f64.floor(at.to_f64()).to_i64()
+        let part = at - low.to_f32()
+        if low < 0 { low = 0; part = 0.0 }
+        if low >= from - 1 { low = from - 1; part = 0.0 }
+        let wb = std.f64.round_ties_even((part * 2048.0).to_f64()).to_i32()
+        out.push(Blend { a: low.to_u64(), b: std.num.min(low + 1, from - 1).to_u64(), wa: 2048 - wb, wb })
+    }
+    out
+}
+
+/// Resizes `p` as OpenCV's `INTER_LINEAR` does and writes it, scaled to 0..1, into the three planes
+/// of `out`. The padding around it is written too.
+pub fn place(p: image.Image, box: Letterbox, mut out: [f32]) {
+    let xs = blends(p.w.to_i64(), box.w)
+    let ys = blends(p.h.to_i64(), box.h)
+    let width = box.width.to_u64()
+    let plane = width * box.height.to_u64()
+    let n = xs.len()
+    if box.w != box.width || box.h != box.height { out.fill(PADDING.to_f32() / 255.0) }
+    // the two source rows in use, already resized sideways, one color after the other
+    let upper: Vec<i32> = Vec.filled(n * 3, 0)
+    let lower: Vec<i32> = Vec.filled(n * 3, 0)
+    let have_upper = std.u64.MAX
+    let have_lower = std.u64.MAX
+    let bytes = p.w.to_u64() * 4
+    let pixels = p.pixels.view_of()
+    for y in 0..ys.len() {
+        let v = ys[y]
+        if have_upper != v.a {
+            if have_lower == v.a {
+                std.mem.swap(mut upper, mut lower)
+                have_lower = have_upper
+            } else {
+                stretch(pixels[(v.a * bytes)..((v.a + 1) * bytes)], xs, mut upper)
+            }
+            have_upper = v.a
+        }
+        if have_lower != v.b {
+            stretch(pixels[(v.b * bytes)..((v.b + 1) * bytes)], xs, mut lower)
+            have_lower = v.b
+        }
+        let row = (box.top.to_u64() + y) * width + box.left.to_u64()
+        for c in 0..3u64 {
+            let at = row + c * plane
+            blend_rows(upper[(c * n)..((c + 1) * n)], lower[(c * n)..((c + 1) * n)], v.wa, v.wb, mut out[at..(at + n)])
+        }
+    }
+}
+
+/// One color of one target row. Kept this plain so that it compiles to vector instructions.
+@overflow(wrap)
+priv fn blend_rows(upper: [i32], lower: [i32], wa: i32, wb: i32, mut out: [f32]) {
+    let n = out.len()
+    let a = upper[..n]
+    let b = lower[..n]
+    for x in 0..n {
+        let sum = ((wa * (a[x] >> 4)) >> 16) + ((wb * (b[x] >> 4)) >> 16)
+        out[x] = ((sum + 2) >> 2).to_f32() / 255.0
+    }
+}
+
+@overflow(wrap)
+priv fn stretch(row: [u8], xs: Vec<Blend>, mut out: Vec<i32>) {
+    let n = xs.len()
+    for x in 0..n {
+        let k = xs[x]
+        let a = row[(k.a * 4)..(k.a * 4 + 3)]
+        let b = row[(k.b * 4)..(k.b * 4 + 3)]
+        out[x] = a[0].to_i32() * k.wa + b[0].to_i32() * k.wb
+        out[n + x] = a[1].to_i32() * k.wa + b[1].to_i32() * k.wb
+        out[2 * n + x] = a[2].to_i32() * k.wa + b[2].to_i32() * k.wb
+    }
+}
+
+@derive(Copy)
+pub struct Raw { x0: f64, y0: f64, x1: f64, y1: f64, score: f64, class: u64 }
+
+/// The candidates of image `index` in an output of `dims`, best first, without duplicates.
+pub fn decode(out: Vec<f32>, dims: Vec<i64>, index: u64, confidence: f64, end2end: bool, limit: f64) -> Vec<Raw> {
+    let rows = dims[1].to_u64()
+    let count = dims[2].to_u64()
+    let base = index * rows * count
+    let least = confidence.to_f32()
+    let found: Vec<Raw> = []
+    if end2end || count == 6 {
+        // one row per box: x0, y0, x1, y1, score, class
+        for r in 0..rows {
+            let at = base + r * count
+            if out[at + 4] > least && found.len() < MAX_DETECTIONS {
+                found.push(Raw {
+                    x0: out[at].to_f64(), y0: out[at + 1].to_f64(), x1: out[at + 2].to_f64(), y1: out[at + 3].to_f64(),
+                    score: out[at + 4].to_f64(), class: out[at + 5].to_u64(),
+                })
+            }
+        }
+        return found
+    }
+    // one column per box: center x, center y, width, height, then a score for each class
+    let best: Vec<f32> = Vec.filled(count, 0.0)
+    let class: Vec<u32> = Vec.filled(count, 0)
+    for c in 4..rows { keep_best(out[(base + c * count)..(base + (c + 1) * count)], (c - 4).to_u32(), mut best, mut class) }
+    for i in 0..count {
+        if best[i] > least {
+            let half_w = out[base + 2 * count + i] / 2.0
+            let half_h = out[base + 3 * count + i] / 2.0
+            let x = out[base + i]
+            let y = out[base + count + i]
+            found.push(Raw {
+                x0: (x - half_w).to_f64(), y0: (y - half_h).to_f64(), x1: (x + half_w).to_f64(), y1: (y + half_h).to_f64(),
+                score: best[i].to_f64(), class: class[i].to_u64(),
+            })
+        }
+    }
+    found.sort_by { a, b => slash.geom.order(b.score, a.score) }
+    let kept: Vec<Raw> = []
+    for r in found {
+        let fresh = true
+        for k in kept { if k.class == r.class && iou(k, r) > limit { fresh = false; break } }
+        if fresh && kept.len() < MAX_DETECTIONS { kept.push(r) }
+    }
+    kept
+}
+
+priv fn keep_best(line: [f32], c: u32, mut best: [f32], mut class: [u32])
+    requires best.len() == line.len() requires class.len() == line.len() {
+    let n = line.len()
+    for i in 0..n {
+        let better = line[i] > best[i]
+        best[i] = if better { line[i] } else { best[i] }
+        class[i] = if better { c } else { class[i] }
+    }
+}
+
+priv fn iou(a: Raw, b: Raw) -> f64 {
+    let w = std.f64.min(a.x1, b.x1) - std.f64.max(a.x0, b.x0)
+    let h = std.f64.min(a.y1, b.y1) - std.f64.max(a.y0, b.y0)
+    if w <= 0.0 || h <= 0.0 { return 0.0 }
+    let inter = w * h
+    inter / ((a.x1 - a.x0) * (a.y1 - a.y0) + (b.x1 - b.x0) * (b.y1 - b.y0) - inter)
+}
+
+/// Tiles of one size on their way into the network.
+priv struct Job { batch: Vec<u64>, iw: i64, ih: i64, box: Letterbox, count: u64 }
+
+/// What came out of it.
+priv struct Output { dims: Vec<i64>, values: Vec<f32> }
+
+priv fn job_of(m: Model, pictures: Vec<image.Image>, batch: Vec<u64>) -> Job {
+    let (iw, ih) = (pictures[batch[0]].w.to_i64(), pictures[batch[0]].h.to_i64())
+    // a model with a fixed batch size gets leftover pictures at the end, their boxes are not read
+    let count = if m.dynamic { batch.len() } else { m.settings.batch }
+    Job { batch: batch.clone(), iw, ih, box: letterbox(iw, ih, m.width, m.height, m.dynamic), count }
+}
+
+/// Values the network takes for one tile.
+priv fn Job.tile_len(j: Job) -> u64 { (3 * j.box.width * j.box.height).to_u64() }
+
+priv fn prepare(j: Job, pictures: Vec<image.Image>, mut input: Vec<f32>) needs { std.tasks.Tasks } {
+    let size = j.tile_len()
+    std.tasks.par_for_chunks_mut(mut input[..(size * j.batch.len())], size, { i, mut part => place(pictures[j.batch[i]], j.box, mut part) })
+}
+
+priv fn compute(m: Model, j: Job, input: Vec<f32>) -> Output needs { Runtime } fails { slash.BadInput } {
+    let shape: Vec<i64> = [j.count.to_i64(), 3, j.box.height, j.box.width]
+    let dims: Vec<i64> = [0, 0, 0]
+    let err = Vec.zeroed_u8(1024)
+    let output = Runtime.run(m.handle, input[..(j.tile_len() * j.count)], shape, mut dims, mut err)
+    if output == 0 { fail slash.BadInput { message: "the model failed: ${c_text(err)}" } }
+    let values: Vec<f32> = Vec.filled((dims[0] * dims[1] * dims[2]).to_u64(), 0.0)
+    let copied = Runtime.output(m.handle, output, mut values) != 0
+    if !copied || dims[0] != j.count.to_i64() || dims[1] < 5 || dims[2] < 1 {
+        fail slash.BadInput { message: "the output is not one of a YOLO detection model" }
+    }
+    Output { dims, values }
+}
+
+/// The boxes of a finished job in tile coordinates, put where the tiles are in `out`.
+priv fn finish(m: Model, j: Job, o: Output, confidence: f64, mut out: Vec<Vec<slash.ObjectPrediction>>)
+    needs { std.tasks.Tasks }
+    fails { slash.BadInput } {
+    let gx = j.box.w.to_f64() / j.iw.to_f64()
+    let gy = j.box.h.to_f64() / j.ih.to_f64()
+    let (left, top) = (j.box.left.to_f64(), j.box.top.to_f64())
+    let full = slash.Size { width: j.iw, height: j.ih }
+    let positions: Vec<u64> = Vec.from_fn(j.batch.len()) { i => i }
+    let found = std.tasks.par_map(positions, { i => decode(o.values, o.dims, i, confidence, m.end2end, m.settings.iou) })
+    for i in 0..found.len() {
+        for r in found[i] {
+            let x0 = std.f64.clamp((r.x0 - left) / gx, 0.0, j.iw.to_f64())
+            let y0 = std.f64.clamp((r.y0 - top) / gy, 0.0, j.ih.to_f64())
+            let x1 = std.f64.clamp((r.x1 - left) / gx, 0.0, j.iw.to_f64())
+            let y1 = std.f64.clamp((r.y1 - top) / gy, 0.0, j.ih.to_f64())
+            let name = if r.class < m.names.len() { m.names[r.class].clone() } else { "${r.class}" }
+            if x1 > x0 && y1 > y0 {
+                out[j.batch[i]].push(slash.ObjectPrediction.new([x0, y0, x1, y1], slash.Category { id: r.class.to_i64(), name }, r.score, [], .Some(full))?)
+            }
+        }
+    }
+}
+
+/// While the network works on one batch, the next one is prepared and the one before is read.
+priv fn detect_all(m: Model, pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<slash.ObjectPrediction>>
+    needs { Runtime, std.tasks.Tasks }
+    fails { slash.BadInput } {
+    let out: Vec<Vec<slash.ObjectPrediction>> = Vec.from_fn(pictures.len()) { _ => [] }
+    let sizes: Vec<(u32, u32)> = Vec.from_fn(pictures.len()) { i => (pictures[i].w, pictures[i].h) }
+    let jobs: Vec<Job> = []
+    let most: u64 = 0
+    for batch in batches(sizes, m.settings.batch) {
+        let j = job_of(m, pictures, batch)
+        most = std.num.max(most, j.tile_len() * j.count)
+        jobs.push(move j)
+    }
+    if jobs.is_empty() { return out }
+    let current: Vec<f32> = Vec.filled(most, 0.0)
+    let next: Vec<f32> = Vec.filled(if jobs.len() > 1 { most } else { 0 }, 0.0)
+    let done: Option<Output> = .None
+    prepare(jobs[0], pictures, mut current)
+    for k in 0..jobs.len() {
+        scope {
+            let running = fork { compute(m, jobs[k], current)? }
+            if k + 1 < jobs.len() { prepare(jobs[k + 1], pictures, mut next) }
+            let before: Result<(), slash.BadInput> = if done is .Some(o) { try finish(m, jobs[k - 1], o, confidence, mut out) } else { .Ok(()) }
+            // the network is waited for before either error is passed on
+            let result = running.join()
+            before?
+            done = .Some(result?)
+        }
+        std.mem.swap(mut current, mut next)
+    }
+    if done is .Some(o) { finish(m, jobs[jobs.len() - 1], o, confidence, mut out)? }
+    out
+}
+
+/// Positions of the pictures in batches of one size, at most `most` in each. Tiles of several photos
+/// share a batch, which keeps the batches full.
+pub fn batches(sizes: [(u32, u32)], most: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let open: Map<(u32, u32), u64> = Map.new()
+    for i in 0..sizes.len() {
+        let at = open.lookup(sizes[i])
+        if at is .Some(b) && out[b].len() < most {
+            out[b].push(i)
+        } else {
+            open.insert(sizes[i], out.len())
+            out.push([i])
+        }
+    }
+    out
+}
+
+/// Runs a loaded model on the tiles.
+pub layer slash.Detector.Yolo(move model: Model): slash.Detector needs { Runtime, std.tasks.Tasks } {
+    fn detect(pictures: Vec<image.Image>, confidence: f64) -> Vec<Vec<slash.ObjectPrediction>> fails { slash.DetectorError } {
+        try { detect_all(model, pictures, confidence)? } catch {
+            slash.BadInput { message } => fail slash.DetectorError { message },
+        }
+    }
+}

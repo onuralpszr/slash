@@ -1,0 +1,35 @@
+namespace slash.yolo_tests
+
+test "class names are read from Python's dict text" {
+    let got = slash.yolo.parse_names("{0: 'person', 1: \"driver's seat\", 2: 'it\\'s'}")
+    assert got == ["person", "driver's seat", "it's"]
+}
+
+test "tiles are padded like ultralytics does it" {
+    let wide = slash.yolo.letterbox(1068, 580, 640, 640, true)
+    assert wide == slash.yolo.Letterbox { width: 640, height: 352, w: 640, h: 348, left: 0, top: 2 }
+    let fixed = slash.yolo.letterbox(1068, 580, 640, 640, false)
+    assert fixed.height == 640 && fixed.top == 146
+}
+
+test "a flat picture stays flat when resized" {
+    let img = image.Image { w: 5, h: 5, pixels: Vec.filled(100, 51) }
+    let box = slash.yolo.letterbox(5, 5, 32, 32, true)
+    let out: Vec<f32> = Vec.filled(3 * 32 * 32, 0.0)
+    slash.yolo.place(img, box, mut out)
+    for v in out { assert v == 0.2 }
+}
+
+test "overlapping boxes of a class are dropped, other classes stay" {
+    // 6 rows (4 box values, 2 classes) of 4 boxes
+    let out: Vec<f32> = [10.0, 10.5, 10.0, 50.0, 10.0, 10.0, 10.0, 50.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0,
+        0.8, 0.9, 0.1, 0.2, 0.0, 0.0, 0.7, 0.1]
+    let got = slash.yolo.decode(out, [1, 6, 4], 0, 0.25, false, 0.5)
+    assert got.len() == 2
+    assert got[0].class == 0 && got[0].x0 == 5.5 && got[1].class == 1
+}
+
+test "equal sizes share a batch across photos" {
+    let got = slash.yolo.batches([(4, 4), (4, 4), (9, 5), (4, 4), (9, 5)], 2)
+    assert got == [[0, 1], [2, 4], [3]]
+}
