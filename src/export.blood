@@ -1,0 +1,118 @@
+/// Writes datasets to disk: sliced COCO and YOLO folders.
+namespace slash
+
+pub fn stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    match std.path.extension_view(name) {
+        .Some(e) => name[..(name.len() - e.len() - 1)].clone(),
+        .None => name,
+    }
+}
+
+/// `runs/exp`, or `runs/exp2`, `runs/exp3`, .. when it is taken.
+pub fn increment_path(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(path)? { return path.clone() }
+    let folder = std.path.parent(path) ?? "."
+    let base = std.path.file_name(path) ?? ""
+    let next: u64 = 2
+    for entry in std.sys.Fs.list(if folder.is_empty() { "." } else { folder })? {
+        if entry.name.starts_with(base) {
+            let used = std.num.parse_u64(entry.name[base.len()..]) ?? 0
+            next = std.num.max(next, used + 1)
+        }
+    }
+    "$path$next"
+}
+
+@derive(Copy)
+pub struct SliceCocoOptions { slices: SliceOptions, min_area_ratio: f64 = 0.1, ignore_negative_samples: bool = false }
+
+/// Cuts every image of `dataset` and its annotations. The tiles go to `output_dir` with the
+/// extension `ext`, the returned dataset describes them.
+pub fn slice_coco(dataset: slash.coco.Dataset, image_dir: str, output_dir: str, ext: str, options: SliceCocoOptions) -> slash.coco.Dataset
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, image.Error, BadInput } {
+    std.sys.Fs.make_dir_all(output_dir)?
+    let out = slash.coco.Dataset { categories: dataset.categories.clone(), images: [] }
+    for i in 0..dataset.images.len() {
+        let source = dataset.images[i].clone()
+        let picture = read_picture(std.path.join(image_dir, source.file_name))?
+        for w in slice_windows(picture.h.to_i64(), picture.w.to_i64(), options.slices)? {
+            let annotations = slash.coco.slice_annotations(source.annotations, w, options.min_area_ratio)
+            if !(options.ignore_negative_samples && annotations.is_empty()) {
+                let name = "${stem(source.file_name)}_${i}_${w.x0}_${w.y0}_${w.x1}_${w.y1}$ext"
+                write_picture(std.path.join(output_dir, name), crop(picture, w))?
+                out.images.push(slash.coco.Image {
+                    id: out.images.len().to_i64() + 1, file_name: name, width: w.width(), height: w.height(), annotations,
+                })
+            }
+        }
+    }
+    out
+}
+
+/// One YOLO label line per annotation, or `.None` when an annotation has no area.
+pub fn yolo_labels(source: slash.coco.Image, class_of: Map<i64, u64>) -> Option<str> {
+    let text = ""
+    for a in source.annotations {
+        let b = a.bbox()
+        if b.len() != 4 { return .None }
+        let dw = 1.0 / source.width.to_f64()
+        let dh = 1.0 / source.height.to_f64()
+        text.push("${class_of.lookup(a.category_id) ?? 0} ${(b[0] + b[2] / 2.0) * dw} ${(b[1] + b[3] / 2.0) * dh} ${b[2] * dw} ${b[3] * dh}\n")
+    }
+    .Some(text)
+}
+
+priv fn export_yolo_split(dataset: slash.coco.Dataset, image_dir: str, output_dir: str, copy: bool)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(output_dir)?
+    let class_of: Map<i64, u64> = Map.new()
+    for i in 0..dataset.categories.len() { class_of.insert(dataset.categories[i].id, i) }
+    for source in dataset.images {
+        let ext = std.path.extension(source.file_name) ?? ""
+        let labels = yolo_labels(source, class_of)
+        if labels is .Some(text) && !ext.is_empty() && ext != "txt" {
+            // images that differ only in their suffix would share a label file
+            let base = stem(source.file_name)
+            let name = base.clone()
+            let k: u64 = 2
+            while std.sys.Fs.exists(std.path.join(output_dir, "$name.txt"))? {
+                name = "${base}_$k"
+                k += 1
+            }
+            let from = std.sys.Fs.resolve(std.path.join(image_dir, source.file_name))?
+            let to = std.path.join(output_dir, "$name.$ext")
+            if copy { let _ = std.sys.Fs.copy_file(from, to)? } else { std.sys.Fs.symlink(from, to)? }
+            std.sys.Fs.write_atomic(std.path.join(output_dir, "$name.txt"), text)?
+        }
+    }
+}
+
+/// Writes `train/`, `val/` and `data.yml`. Images are symlinked, or copied with `copy`.
+pub fn export_yolo(dataset: slash.coco.Dataset, image_dir: str, output_dir: str, train_rate: f64, seed: u64, copy: bool)
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, BadInput } {
+    if !(train_rate >= 0.0 && train_rate <= 1.0) { fail BadInput { message: "train_split_rate cannot be <0 or >1" } }
+    std.sys.Fs.make_dir_all(output_dir)?
+    let root = std.sys.Fs.resolve(output_dir)?
+    let train_dir = std.path.join(root, "train")
+    let val_dir = std.path.join(root, "val")
+    if train_rate == 1.0 {
+        export_yolo_split(dataset, image_dir, train_dir, copy)?
+        val_dir = ""
+    } else if train_rate == 0.0 {
+        export_yolo_split(dataset, image_dir, val_dir, copy)?
+        train_dir = ""
+    } else {
+        let (train, val) = dataset.split(train_rate, seed)
+        export_yolo_split(train, image_dir, train_dir, copy)?
+        export_yolo_split(val, image_dir, val_dir, copy)?
+    }
+    let names: Vec<str> = []
+    for c in dataset.categories { names.push(c.name.clone()) }
+    // JSON strings and lists are YAML too
+    let yaml = "train: ${std.json.encode(train_dir)}\nval: ${std.json.encode(val_dir)}\nnc: ${names.len()}\nnames: ${std.json.encode(names)}\n"
+    std.sys.Fs.write_atomic(std.path.join(root, "data.yml"), yaml)?
+}
