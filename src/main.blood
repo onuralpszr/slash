@@ -1,0 +1,360 @@
+/// The `slash` command.
+namespace slash
+
+const VERSION: str = "0.1.0"
+
+@derive(cli.Command)
+pub struct PredictArgs {
+    @cli.Command(help: "Image, or folder of images")
+    source: str,
+    @cli.Command(help: "YOLO detection model in ONNX form")
+    model: Option<str>,
+    @cli.Command(help: "cpu or cuda, for --model", default: "cpu")
+    device: str,
+    @cli.Command(help: "Side the tiles are resized to, for a model that takes any size", default: "640")
+    image_size: i64,
+    @cli.Command(help: "Tiles in one run of the network", default: "8")
+    model_batch: u64,
+    @cli.Command(help: "Overlap at which the model drops a duplicate box", default: "0.5")
+    model_iou: f64,
+    @cli.Command(help: "CPU threads of the network, 0 takes up to 8", default: "0")
+    threads: i64,
+    @cli.Command(help: "Program that answers a tile request with JSON, see bridge/. Without a model the built-in blood finder runs")
+    model_command: Option<str>,
+    @cli.Command(help: "Drop predictions below this score", default: "0.25")
+    model_confidence_threshold: f64,
+    @cli.Command(help: "Do not predict on the whole image")
+    no_standard_prediction: bool,
+    @cli.Command(help: "Do not slice")
+    no_sliced_prediction: bool,
+    @cli.Command(help: "Slice height, 0 picks one from the image", default: "512")
+    slice_height: i64,
+    @cli.Command(help: "Slice width, 0 picks one from the image", default: "512")
+    slice_width: i64,
+    @cli.Command(help: "Overlap of neighbouring rows", default: "0.2")
+    overlap_height_ratio: f64,
+    @cli.Command(help: "Overlap of neighbouring columns", default: "0.2")
+    overlap_width_ratio: f64,
+    @cli.Command(help: "GREEDYNMM, NMM or NMS", default: "GREEDYNMM")
+    postprocess_type: str,
+    @cli.Command(help: "IOS or IOU", default: "IOS")
+    postprocess_match_metric: str,
+    @cli.Command(help: "Overlap at which predictions match", default: "0.5")
+    postprocess_match_threshold: f64,
+    @cli.Command(help: "Match predictions of different classes")
+    postprocess_class_agnostic: bool,
+    @cli.Command(help: "Keep the postprocess type at low confidence")
+    force_postprocess_type: bool,
+    @cli.Command(help: "Class name to leave out, repeatable")
+    exclude_classes_by_name: Vec<str>,
+    @cli.Command(help: "Class id to leave out, repeatable")
+    exclude_classes_by_id: Vec<i64>,
+    @cli.Command(help: "COCO file listing the images below source, writes result.json")
+    dataset_json_path: Option<str>,
+    @cli.Command(help: "Do not draw predictions")
+    novisual: bool,
+    @cli.Command(help: "Save every predicted box as an image")
+    export_crop: bool,
+    @cli.Command(help: "Draw with the class colors of the Python version, without blood")
+    classic: bool,
+    @cli.Command(help: "Box thickness, 0 picks one from the image", default: "0")
+    visual_bbox_thickness: i64,
+    @cli.Command(help: "Draw no labels")
+    visual_hide_labels: bool,
+    @cli.Command(help: "Draw no scores")
+    visual_hide_conf: bool,
+    @cli.Command(help: "png or jpg", default: "png")
+    visual_export_format: str,
+    @cli.Command(help: "Images handed to the model in one call", default: "8")
+    image_batch: u64,
+    @cli.Command(help: "Folder of the runs", default: "runs/predict")
+    project: str,
+    @cli.Command(help: "Name of this run", default: "exp")
+    name: str,
+}
+
+@derive(cli.Command)
+pub enum CocoTool {
+    @cli.Command(help: "Cut the images and annotations of a dataset")
+    Slice {
+        @cli.Command(help: "Folder of the images")
+        image_dir: str,
+        @cli.Command(help: "COCO file")
+        dataset_json_path: str,
+        @cli.Command(help: "Side of the slices", default: "512")
+        slice_size: i64,
+        @cli.Command(help: "Overlap of neighbouring slices", default: "0.2")
+        overlap_ratio: f64,
+        @cli.Command(help: "Leave out slices without annotations")
+        ignore_negative_samples: bool,
+        @cli.Command(help: "Where to write", default: "runs/slice_coco")
+        output_dir: str,
+        @cli.Command(help: "Drop an annotation when less than this part of it is left", default: "0.1")
+        min_area_ratio: f64,
+    },
+    @cli.Command(help: "Convert a dataset to YOLO")
+    Yolo {
+        @cli.Command(help: "Folder of the images")
+        image_dir: str,
+        @cli.Command(help: "COCO file")
+        dataset_json_path: str,
+        @cli.Command(help: "Part of the images that goes to train", default: "0.9")
+        train_split: f64,
+        @cli.Command(help: "Folder of the runs", default: "runs/coco2yolo")
+        project: str,
+        @cli.Command(help: "Name of this run", default: "exp")
+        name: str,
+        @cli.Command(help: "Seed of the split", default: "1")
+        seed: u64,
+        @cli.Command(help: "Copy the images")
+        disable_symlink: bool,
+    },
+    @cli.Command(help: "Score a result file")
+    Evaluate {
+        @cli.Command(help: "COCO file")
+        dataset_json_path: str,
+        @cli.Command(help: "COCO result file")
+        result_json_path: str,
+        @cli.Command(help: "Folder for eval.json, next to the results by default")
+        out_dir: Option<str>,
+        @cli.Command(help: "Print the score of each class")
+        classwise: bool,
+        @cli.Command(help: "Detections counted per image and class", default: "500")
+        max_detections: u64,
+    },
+    @cli.Command(help: "Print dataset statistics")
+    Stats {
+        @cli.Command(help: "COCO file")
+        dataset_json_path: str,
+    },
+}
+
+@derive(cli.Command)
+pub struct CocoArgs { tool: CocoTool }
+
+@derive(cli.Command)
+pub enum Tool {
+    @cli.Command(help: "Predict on images")
+    Predict { args: PredictArgs },
+    @cli.Command(help: "Work with COCO datasets")
+    Coco { args: CocoArgs },
+    @cli.Command(help: "Print the version")
+    Version,
+}
+
+@derive(cli.Command)
+pub struct App { tool: Tool }
+
+bundle Files = { std.sys.Fs, std.sys.Stdio }
+
+priv fn say(text: str) needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("$text\n")? }
+
+/// Folder below which an export goes, made on the way.
+priv fn export_path(root: str, relative: str, name: str, ext: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = std.path.join(root, std.path.parent(relative) ?? "")
+    std.sys.Fs.make_dir_all(folder)?
+    std.path.join(folder, "$name.$ext")
+}
+
+priv fn run_predict(a: PredictArgs, save_dir: str)
+    needs { Files, std.sys.Clock, std.tasks.Tasks, Detector }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, image.Error, BadInput, DetectorError } {
+    let options = PredictOptions {
+        slices: SliceOptions {
+            height: a.slice_height,
+            width: a.slice_width,
+            overlap_height_ratio: a.overlap_height_ratio,
+            overlap_width_ratio: a.overlap_width_ratio,
+        },
+        postprocess: Postprocess {
+            method: Method.parse(a.postprocess_type)?,
+            metric: Metric.parse(a.postprocess_match_metric)?,
+            threshold: a.postprocess_match_threshold,
+            class_agnostic: a.postprocess_class_agnostic,
+        },
+        confidence: a.model_confidence_threshold,
+        standard: !a.no_standard_prediction,
+        sliced: !a.no_sliced_prediction,
+        force_postprocess: a.force_postprocess_type,
+    }
+    if a.visual_export_format != "png" && a.visual_export_format != "jpg" {
+        fail BadInput { message: "visual_export_format should be png or jpg" }
+    }
+    let dataset: Option<slash.coco.Dataset> = match a.dataset_json_path {
+        .Some(path) => .Some(slash.coco.Dataset.load(path)?),
+        .None => .None,
+    }
+    let folder = a.source.clone()
+    let files: Vec<str> = []
+    if dataset is .Some(d) {
+        for i in d.images { files.push(i.file_name.clone()) }
+    } else if std.sys.Fs.stat(std.sys.Fs.resolve(a.source)?)?.kind == std.sys.FileKind.Dir {
+        for e in std.sys.Fs.list(a.source)? { if is_image_name(e.name) { files.push(e.name.clone()) } }
+    } else {
+        folder = std.path.parent(a.source) ?? ""
+        files.push(std.path.file_name(a.source) ?? a.source.clone())
+    }
+    let results: Vec<slash.coco.ResultRecord> = []
+    let taken: Set<str> = Set.new()
+    let total: u64 = 0
+    let started = std.sys.Clock.now()
+    let at: u64 = 0
+    while at < files.len() {
+        let end = std.num.min(at + std.num.max(a.image_batch, 1u64), files.len())
+        let encoded: Vec<Vec<u8>> = []
+        for i in at..end { encoded.push(std.sys.Fs.read(std.path.join(folder, files[i]))?) }
+        let pictures: Vec<image.Image> = []
+        for p in std.tasks.par_map_dynamic(encoded, 1, { bytes => try decode_picture(bytes) }) { pictures.push(p.clone()?) }
+        let found = predict_pictures(pictures, options, a.exclude_classes_by_name, a.exclude_classes_by_id)?
+        for k in 0..found.len() {
+            let file = files[at + k].clone()
+            say("$file: ${found[k].len()} predictions")?
+            total += found[k].len()
+            // images that differ only in their suffix would overwrite each other's exports
+            let base = stem(file)
+            let name = base.clone()
+            let n: u64 = 2
+            while !taken.insert(std.path.join(std.path.parent(file) ?? "", name)) {
+                name = "${base}_$n"
+                n += 1
+            }
+            if dataset is .Some(d) {
+                for p in found[k] {
+                    let r = p.to_result(.Some(d.images[at + k].id))
+                    if r.bbox.len() == 4 { results.push(move r) }
+                }
+            }
+            if a.export_crop {
+                for i in 0..found[k].len() {
+                    let b = found[k][i].bbox
+                    let w = Window { x0: b.minx.to_i64(), y0: b.miny.to_i64(), x1: b.maxx.to_i64(), y1: b.maxy.to_i64() }
+                    if w.width() > 0 && w.height() > 0 {
+                        let crop_name = "${name}_box${i}_class${found[k][i].category.id}"
+                        let path = export_path(std.path.join(save_dir, "crops"), file, crop_name, a.visual_export_format)?
+                        write_picture(path, crop(pictures[k], w))?
+                    }
+                }
+            }
+            if !a.novisual {
+                let style = slash.draw.Style {
+                    palette: if a.classic { .Classic } else { .Blood },
+                    drips: !a.classic,
+                    thickness: a.visual_bbox_thickness,
+                    hide_labels: a.visual_hide_labels,
+                    hide_conf: a.visual_hide_conf,
+                }
+                let path = export_path(std.path.join(save_dir, "visuals"), file, name, a.visual_export_format)?
+                write_picture(path, slash.draw.predictions(pictures[k], found[k], style, .None))?
+            }
+        }
+        at = end
+    }
+    if dataset.is_some() {
+        std.sys.Fs.make_dir_all(save_dir)?
+        std.sys.Fs.write_atomic(std.path.join(save_dir, "result.json"), std.json.encode(results))?
+    }
+    let ms = (std.sys.Clock.now() - started) / 1_000_000
+    say("$total predictions on ${files.len()} images in $ms ms")?
+    if !a.novisual || a.export_crop || dataset.is_some() { say("Prediction results are successfully exported to $save_dir")? }
+}
+
+/// `0.2` as `02`, the way SAHI names its folders.
+priv fn ratio_name(ratio: f64) -> str {
+    let text = "$ratio"
+    if !text.contains(".") { text.push(".0") }
+    text.replace(".", "")
+}
+
+priv fn run_coco(tool: CocoTool)
+    needs { Files }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, image.Error, BadInput } {
+    match tool {
+        .Slice { image_dir, dataset_json_path, slice_size, overlap_ratio, ignore_negative_samples, output_dir, min_area_ratio } => {
+            let dataset = slash.coco.Dataset.load(dataset_json_path)?
+            let suffix = "${slice_size}_${ratio_name(overlap_ratio)}"
+            let base = stem(dataset_json_path)
+            let options = SliceCocoOptions {
+                slices: SliceOptions {
+                    height: slice_size, width: slice_size, overlap_height_ratio: overlap_ratio, overlap_width_ratio: overlap_ratio,
+                },
+                min_area_ratio,
+                ignore_negative_samples,
+            }
+            let tiles = slice_coco(dataset, image_dir, std.path.join(output_dir, "${base}_images_$suffix"), ".jpg", options)?
+            std.sys.Fs.write_atomic(std.path.join(output_dir, "${base}_$suffix.json"), tiles.to_json(ignore_negative_samples, false))?
+            say("Sliced dataset for 'slice_size: $slice_size' is exported to $output_dir")?
+        }
+        .Yolo { image_dir, dataset_json_path, train_split, project, name, seed, disable_symlink } => {
+            let save_dir = increment_path(std.path.join(project, name))?
+            export_yolo(slash.coco.Dataset.load(dataset_json_path)?, image_dir, save_dir, train_split, seed, disable_symlink)?
+            say("COCO to YOLO conversion results are successfully exported to $save_dir")?
+        }
+        .Evaluate { dataset_json_path, result_json_path, out_dir, classwise, max_detections } => {
+            let report = slash.evaluate.evaluate(
+                std.sys.Fs.read_text(dataset_json_path)?,
+                std.sys.Fs.read_text(result_json_path)?,
+                max_detections,
+                [1024.0, 9216.0, 10000000000.0],
+            )?
+            say(std.json.encode_pretty(report.scores))?
+            if classwise {
+                for c in report.per_class { say("${c.name}: mAP ${std.text.fmt_f64_fixed(c.mAP, 3)}, mAP50 ${std.text.fmt_f64_fixed(c.mAP50, 3)}")? }
+            }
+            let folder = out_dir ?? (std.path.parent(result_json_path) ?? "")
+            if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+            let path = std.path.join(folder, "eval.json")
+            std.sys.Fs.write_atomic(path, std.json.encode_pretty(report.scores))?
+            say("COCO evaluation results are successfully exported to $path")?
+        }
+        .Stats { dataset_json_path } => { say(std.json.encode_pretty(slash.coco.Dataset.load(dataset_json_path)?.stats()))? }
+    }
+}
+
+priv fn run(app: App)
+    needs { Files, std.sys.Clock, std.sys.Env, std.sys.Process, std.tasks.Tasks, slash.yolo.Runtime }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, image.Error, BadInput, DetectorError } {
+    match app.tool {
+        .Version => {
+            std.sys.Stdio.write_out(slash.banner.logo(std.sys.Env.var("NO_COLOR").is_none()))?
+            say("  slash $VERSION (experimental)")?
+        }
+        .Coco { args } => { run_coco(args.tool)? }
+        .Predict { args } => {
+            let save_dir = increment_path(std.path.join(args.project, args.name))?
+            if args.device != "cpu" && args.device != "cuda" { fail BadInput { message: "device should be cpu or cuda" } }
+            if args.model is .Some(path) {
+                let settings = slash.yolo.Settings {
+                    cuda: args.device == "cuda", threads: args.threads, image_size: args.image_size, batch: args.model_batch, iou: args.model_iou,
+                }
+                let model = slash.yolo.Model.open(path, settings)?
+                provide { Detector.Yolo(move model) } { run_predict(args, save_dir)? }
+            } else if args.model_command is .Some(line) {
+                let command: Vec<str> = []
+                for word in line.split(" ") { if !word.is_empty() { command.push(word.clone()) } }
+                if command.is_empty() { fail BadInput { message: "model_command is empty" } }
+                provide { Detector.Command(move command, std.path.join(save_dir, "tiles")) } { run_predict(args, save_dir)? }
+            } else {
+                provide { Detector.Bleeding } { run_predict(args, save_dir)? }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { Files, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let problem = try {
+        provide { slash.yolo.Runtime, std.tasks.PoolTasks } { run(cli.parse<App>(std.os.args())?)? }
+        return 0
+    } catch {
+        std.sys.IoError { path, .. } => "cannot read or write $path",
+        std.Malformed { .. } => "the file is not UTF-8 text",
+        std.json.Bad { .. } => "the file is not the JSON that was expected",
+        image.Error.Malformed => "damaged image",
+        image.Error.Unsupported => "unsupported image format",
+        image.Error.PixelLimit { w, h } => "image too large: $w x $h",
+        BadInput { message } => message,
+        DetectorError { message } => message,
+        u => { return cli.report(u) }
+    }
+    std.sys.Stdio.eprintln("slash: $problem")
+    1
+}

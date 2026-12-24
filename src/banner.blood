@@ -1,0 +1,27 @@
+/// The logo for terminals.
+namespace slash.banner
+
+const ROWS: [str; 9] = [
+    r"  ██████   ██▓      ▄▄▄         ██████   ██░ ██ ",
+    r"▒██    ▒  ▓██▒     ▒████▄     ▒██    ▒  ▓██░ ██▒",
+    r"░ ▓██▄    ▒██░     ▒██  ▀█▄   ░ ▓██▄    ▒██▀▀██░",
+    r"  ▒   ██▒ ▒██░     ░██▄▄▄▄██    ▒   ██▒ ░▓█ ░██ ",
+    r"▒██████▒▒ ░██████▒  ▓█   ▓██▒ ▒██████▒▒ ░▓█▒░██▓",
+    r"▒ ▒▓▒ ▒ ░ ░ ▒░▓  ░  ▒▒   ▓▒█░ ▒ ▒▓▒ ▒ ░  ▒ ░░▒░▒",
+    r"░ ░▒  ░ ░ ░ ░ ▒  ░   ▒   ▒▒ ░ ░ ░▒  ░ ░  ▒ ░▒░ ░",
+    r"░  ░  ░     ░ ░      ░   ▒    ░  ░  ░    ░  ░░ ░",
+    r"      ░       ░  ░       ░  ░       ░    ░  ░  ░",
+]
+
+/// xterm colors from fresh to dried, one per row.
+const REDS: [u64; 9] = [196, 196, 160, 160, 124, 124, 88, 88, 52]
+
+pub fn logo(color: bool) -> str {
+    let out = "\n"
+    for i in 0..ROWS.len() {
+        if color { out.push("\x1b[1;38;5;${REDS[i]}m  ${ROWS[i]}\x1b[0m\n") } else { out.push("  ${ROWS[i]}\n") }
+    }
+    let line = "  Sliced inference, written in Blood"
+    if color { out.push("\x1b[38;5;160m$line\x1b[0m\n\n") } else { out.push("$line\n\n") }
+    out
+}
