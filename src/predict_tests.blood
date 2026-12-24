@@ -1,0 +1,66 @@
+namespace slash.predict_tests
+
+const RED: slash.draw.Color = slash.draw.Color { r: 200, g: 0, b: 10 }
+
+priv fn canvas(w: u32, h: u32) -> image.Image {
+    image.Image { w, h, pixels: Vec.filled(w.to_u64() * h.to_u64() * 4, 255) }
+}
+
+test "a pool cut by tile borders is found once, with its full box" {
+    let img = canvas(300, 200)
+    slash.draw.fill(mut img, 80, 60, 220, 140, RED)
+    slash.draw.fill(mut img, 10, 10, 20, 20, RED)
+    provide { slash.Detector.Bleeding } {
+        let options = slash.PredictOptions {
+            slices: slash.SliceOptions { height: 100, width: 100 },
+            standard: false,
+            postprocess: slash.Postprocess { method: .Nmm, threshold: 0.1 },
+        }
+        let got = slash.get_sliced_prediction(img, options)?
+        assert got.len() == 2
+        let big = if got[0].bbox.area() > got[1].bbox.area() { got[0].clone() } else { got[1].clone() }
+        assert big.bbox == slash.BoundingBox { minx: 80.0, miny: 60.0, maxx: 220.0, maxy: 140.0 }
+        assert slash.BoolMask.from_segmentation(big.segmentation, 300, 200).count() == 11200
+        assert big.to_result(.Some(4)).area == 11200.0
+        let whole = slash.get_prediction(img, options)?
+        assert whole.len() == 2 && whole[1].bbox == big.bbox
+    }
+}
+
+test "excluded classes are dropped" {
+    let img = canvas(50, 50)
+    slash.draw.fill(mut img, 10, 10, 20, 20, RED)
+    provide { slash.Detector.Bleeding } {
+        assert slash.predict_pictures([img.clone()], slash.PredictOptions {}, ["blood"], [])?[0].is_empty()
+        assert slash.predict_pictures([img.clone()], slash.PredictOptions {}, [], [0])?[0].is_empty()
+        assert slash.predict_pictures([img.clone()], slash.PredictOptions {}, [], [1])?[0].len() == 1
+    }
+}
+
+test "crop and EXIF turns" {
+    let img = canvas(3, 2)
+    slash.draw.fill(mut img, 2, 0, 3, 1, RED)
+    let part = slash.crop(img, slash.Window { x0: 2, y0: 0, x1: 3, y1: 2 })
+    assert part.w == 1 && part.h == 2 && part.pixels[0] == 200 && part.pixels[4] == 255
+    // orientation 6 is a quarter turn clockwise: the top right corner ends up at the bottom right
+    let turned = slash.upright(img.clone(), 6)
+    assert turned.w == 2 && turned.h == 3 && turned.pixels[(2 * 2 + 1) * 4 + 1] == 0
+}
+
+test "drawing drips below the box and keeps the input as it was" {
+    let img = canvas(120, 120)
+    let p = slash.ObjectPrediction {
+        bbox: slash.BoundingBox { minx: 20.0, miny: 30.0, maxx: 100.0, maxy: 60.0 },
+        category: slash.Category { id: 0, name: "blood" },
+        score: 0.5,
+    }
+    let clean = slash.draw.predictions(img, [p.clone()], slash.draw.Style { drips: false }, .None)
+    let wet = slash.draw.predictions(img, [p.clone()], slash.draw.Style {}, .None)
+    let below: u64 = 0
+    for i in (64 * 120u64)..(120 * 120u64) {
+        assert clean.pixels[i * 4 + 1] == 255
+        if wet.pixels[i * 4 + 1] != 255 { below += 1 }
+    }
+    assert below > 20
+    assert !img.pixels.contains(0)
+}
