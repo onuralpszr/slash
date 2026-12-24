@@ -1,0 +1,78 @@
+/// Python's `random.seed(n)` and `random.shuffle`, so a train/val split picks the same images as SAHI.
+namespace slash
+
+pub struct PyRandom { state: Vec<u32>, at: u64 }
+
+@overflow(wrap)
+pub fn PyRandom.seed(seed: u64) -> PyRandom {
+    let key: Vec<u32> = [seed.to_u32()]
+    if (seed >> 32) != 0 { key.push((seed >> 32).to_u32()) }
+    let s: Vec<u32> = [19650218]
+    for i in 1..624u64 {
+        let p = s[i - 1]
+        s.push(1812433253u32 * (p ^ (p >> 30)) + i.to_u32())
+    }
+    let i: u64 = 1
+    let j: u64 = 0
+    for _ in 0..624u64 {
+        let p = s[i - 1]
+        s[i] = (s[i] ^ ((p ^ (p >> 30)) * 1664525u32)) + key[j] + j.to_u32()
+        i += 1
+        j += 1
+        if i == 624 {
+            s[0] = s[623]
+            i = 1
+        }
+        if j == key.len() { j = 0 }
+    }
+    for _ in 0..623u64 {
+        let p = s[i - 1]
+        s[i] = (s[i] ^ ((p ^ (p >> 30)) * 1566083941u32)) - i.to_u32()
+        i += 1
+        if i == 624 {
+            s[0] = s[623]
+            i = 1
+        }
+    }
+    s[0] = 0x8000_0000
+    PyRandom { state: s, at: 624 }
+}
+
+pub fn PyRandom.next(mut r: PyRandom) -> u32 {
+    if r.at == 624 {
+        for k in 0..624u64 {
+            let y = (r.state[k] & 0x8000_0000) | (r.state[(k + 1) % 624] & 0x7fff_ffff)
+            let mag: u32 = if y & 1 == 1 { 0x9908_b0df } else { 0 }
+            r.state[k] = r.state[(k + 397) % 624] ^ (y >> 1) ^ mag
+        }
+        r.at = 0
+    }
+    let y = r.state[r.at]
+    r.at += 1
+    y ^= y >> 11
+    y ^= (y << 7) & 0x9d2c_5680
+    y ^= (y << 15) & 0xefc6_0000
+    y ^ (y >> 18)
+}
+
+/// A number below `n`, for `n` from 1 to 2^32 - 1.
+pub fn PyRandom.below(mut r: PyRandom, n: u64) -> u64 {
+    let bits: u32 = 0
+    while (n >> bits) != 0 { bits += 1 }
+    let got = (r.next() >> (32 - bits)).to_u64()
+    while got >= n { got = (r.next() >> (32 - bits)).to_u64() }
+    got
+}
+
+/// The positions `0..n` in the order `random.shuffle` leaves them.
+pub fn shuffled(n: u64, seed: u64) -> Vec<u64> {
+    let r = PyRandom.seed(seed)
+    let out: Vec<u64> = Vec.from_fn(n) { i => i }
+    let i = n
+    while i > 1 {
+        i -= 1
+        let j = r.below(i + 1)
+        out.swap(i, j)
+    }
+    out
+}
