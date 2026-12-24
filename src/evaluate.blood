@@ -1,0 +1,207 @@
+/// The COCO box metric: average precision and recall as pycocotools computes them.
+namespace slash.evaluate
+
+@derive(std.Json)
+priv struct TruthInput {
+    image_id: i64,
+    category_id: i64,
+    bbox: Vec<f64>,
+    area: f64,
+    iscrowd: i64 = 0,
+}
+
+@derive(std.Json)
+priv struct DatasetInput { images: Vec<slash.coco.ImageRecord>, annotations: Vec<TruthInput>, categories: Vec<slash.coco.Category> }
+
+@derive(Copy)
+priv struct Truth { x: f64, y: f64, w: f64, h: f64, area: f64, crowd: bool }
+
+@derive(Copy)
+priv struct Found { x: f64, y: f64, w: f64, h: f64, score: f64 }
+
+/// A detection after matching: bit `t` says what happened at the `t`-th threshold.
+@derive(Copy)
+priv struct Outcome { score: f64, matched: u32, ignored: u32 }
+
+@derive(std.Json, Eq, Show)
+pub struct Scores {
+    bbox_mAP: f64, bbox_mAP50: f64, bbox_mAP75: f64,
+    bbox_mAP_s: f64, bbox_mAP_m: f64, bbox_mAP_l: f64,
+    bbox_mAP50_s: f64, bbox_mAP50_m: f64, bbox_mAP50_l: f64,
+    bbox_AR_s: f64, bbox_AR_m: f64, bbox_AR_l: f64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct ClassScore { name: str, mAP: f64, mAP50: f64 }
+
+pub struct Report { scores: Scores, per_class: Vec<ClassScore> }
+
+const THRESHOLDS: u64 = 10
+
+priv fn threshold(i: u64) -> f64 { if i == 9 { 0.95 } else { 0.5 + i.to_f64() * ((0.95 - 0.5) / 9.0) } }
+
+priv fn overlap(d: Found, g: Truth) -> f64 {
+    let w = std.f64.min(d.x + d.w, g.x + g.w) - std.f64.max(d.x, g.x)
+    let h = std.f64.min(d.y + d.h, g.y + g.h) - std.f64.max(d.y, g.y)
+    if w <= 0.0 || h <= 0.0 { return 0.0 }
+    let inter = w * h
+    // a crowd region absorbs any detection inside it
+    inter / (if g.crowd { d.w * d.h } else { d.w * d.h + g.w * g.h - inter })
+}
+
+/// Matches the detections of one image and category, best score first.
+priv fn match_image(truths: Vec<Truth>, found: Vec<Found>, low: f64, high: f64, mut out: Vec<Outcome>) -> u64 {
+    let gts: Vec<(Truth, bool)> = []
+    for g in truths { if !(g.crowd || g.area < low || g.area > high) { gts.push((g, false)) } }
+    let counted = gts.len()
+    for g in truths { if g.crowd || g.area < low || g.area > high { gts.push((g, true)) } }
+    let taken: Vec<u32> = Vec.filled(gts.len(), 0)
+    for d in found {
+        let ious: Vec<f64> = []
+        for g in gts { ious.push(overlap(d, g.0)) }
+        let result = Outcome { score: d.score, matched: 0, ignored: 0 }
+        let area = d.w * d.h
+        for t in 0..THRESHOLDS {
+            let bit: u32 = 1u32 << t.to_u32()
+            let best = std.f64.min(threshold(t), 1.0 - 0.0000000001)
+            let hit: Option<u64> = .None
+            for i in 0..gts.len() {
+                if taken[i] & bit == 0 || gts[i].0.crowd {
+                    // a real match beats any ignored one, and the ignored ones come last
+                    if hit is .Some(m) && !gts[m].1 && gts[i].1 { break }
+                    if ious[i] >= best {
+                        best = ious[i]
+                        hit = .Some(i)
+                    }
+                }
+            }
+            match hit {
+                .Some(m) => {
+                    result.matched |= bit
+                    taken[m] |= bit
+                    if gts[m].1 { result.ignored |= bit }
+                }
+                .None => { if area < low || area > high { result.ignored |= bit } }
+            }
+        }
+        out.push(result)
+    }
+    counted
+}
+
+/// Precision averaged over the 101 recall steps, and the final recall, at one threshold.
+priv fn curve(outcomes: Vec<Outcome>, counted: u64, t: u64) -> (f64, f64) {
+    let bit: u32 = 1u32 << t.to_u32()
+    let recalls: Vec<f64> = []
+    let precisions: Vec<f64> = []
+    let tp: f64 = 0.0
+    let fp: f64 = 0.0
+    for o in outcomes {
+        if o.ignored & bit == 0 { if o.matched & bit != 0 { tp += 1.0 } else { fp += 1.0 } }
+        recalls.push(tp / counted.to_f64())
+        precisions.push(tp / (fp + tp + std.f64.EPSILON))
+    }
+    let n = recalls.len()
+    if n == 0 { return (0.0, 0.0) }
+    let i = n - 1
+    while i > 0 {
+        if precisions[i] > precisions[i - 1] { precisions[i - 1] = precisions[i] }
+        i -= 1
+    }
+    let sum: f64 = 0.0
+    let at: u64 = 0
+    for step in 0..101u64 {
+        let want = if step == 100 { 1.0 } else { step.to_f64() * 0.01 }
+        while at < n && recalls[at] < want { at += 1 }
+        if at < n { sum += precisions[at] }
+    }
+    (sum / 101.0, recalls[n - 1])
+}
+
+/// Mean over the categories that have ground truth, -1 when none has.
+priv fn mean(values: Vec<f64>) -> f64 {
+    if values.is_empty() { return -1.0 }
+    let sum: f64 = 0.0
+    for v in values { sum += v }
+    sum / values.len().to_f64()
+}
+
+/// Scores a COCO result file against a dataset. `areas` are the upper bounds of small, medium and
+/// large objects.
+pub fn evaluate(dataset: str, results: str, max_detections: u64, areas: [f64; 3]) -> Report fails { std.json.Bad, slash.BadInput } {
+    let truth = std.json.decode<DatasetInput>(dataset)?
+    let found = std.json.decode<Vec<slash.coco.ResultRecord>>(results)?
+    let image_ids: Vec<i64> = []
+    for r in truth.images { image_ids.push(r.id) }
+    image_ids.sort()
+    image_ids.dedup()
+    truth.categories.sort_by { a, b => a.id.cmp(b.id) }
+
+    let truths: Map<(i64, i64), Vec<Truth>> = Map.new()
+    for g in truth.annotations {
+        if g.bbox.len() != 4 { fail slash.BadInput { message: "ground truth without a box" } }
+        let row = Truth { x: g.bbox[0], y: g.bbox[1], w: g.bbox[2], h: g.bbox[3], area: g.area, crowd: g.iscrowd != 0 }
+        let rows = truths.remove((g.category_id, g.image_id)) ?? []
+        rows.push(row)
+        truths.insert((g.category_id, g.image_id), move rows)
+    }
+    let detections: Map<(i64, i64), Vec<Found>> = Map.new()
+    for r in found {
+        let id = if r.image_id is .Some(id) { id } else { fail slash.BadInput { message: "result without image_id" } }
+        if r.bbox.len() != 4 { fail slash.BadInput { message: "result without a box" } }
+        let rows = detections.remove((r.category_id, id)) ?? []
+        rows.push(Found { x: r.bbox[0], y: r.bbox[1], w: r.bbox[2], h: r.bbox[3], score: r.score })
+        detections.insert((r.category_id, id), move rows)
+    }
+
+    // all, small, medium, large
+    let ranges: Vec<(f64, f64)> = [(0.0, areas[2]), (0.0, areas[0]), (areas[0], areas[1]), (areas[1], areas[2])]
+    let ap: Vec<Vec<f64>> = [[], [], [], []]
+    let ap50: Vec<Vec<f64>> = [[], [], [], []]
+    let ap75: Vec<Vec<f64>> = [[], [], [], []]
+    let ar: Vec<Vec<f64>> = [[], [], [], []]
+    let per_class: Vec<ClassScore> = []
+    let no_truth: Vec<Truth> = []
+    let no_found: Vec<Found> = []
+    for c in truth.categories {
+        for a in 0..4u64 {
+            let outcomes: Vec<Outcome> = []
+            let counted: u64 = 0
+            for id in image_ids {
+                let gts = truths.lookup((c.id, id)) ?? no_truth.clone()
+                let dts = detections.lookup((c.id, id)) ?? no_found.clone()
+                if !gts.is_empty() || !dts.is_empty() {
+                    dts.sort_by { p, q => slash.geom.order(q.score, p.score) }
+                    if dts.len() > max_detections { dts = dts.slice(0, max_detections) }
+                    counted += match_image(gts, dts, ranges[a].0, ranges[a].1, mut outcomes)
+                }
+            }
+            if counted > 0 {
+                outcomes.sort_by { p, q => slash.geom.order(q.score, p.score) }
+                let p_sum: f64 = 0.0
+                let r_sum: f64 = 0.0
+                for t in 0..THRESHOLDS {
+                    let (p, r) = curve(outcomes, counted, t)
+                    p_sum += p
+                    r_sum += r
+                    if t == 0 { ap50[a].push(p) }
+                    if t == 5 { ap75[a].push(p) }
+                }
+                ap[a].push(p_sum / 10.0)
+                ar[a].push(r_sum / 10.0)
+                if a == 0 {
+                    per_class.push(ClassScore { name: c.name.clone(), mAP: p_sum / 10.0, mAP50: ap50[0][ap50[0].len() - 1] })
+                }
+            }
+        }
+    }
+    Report {
+        scores: Scores {
+            bbox_mAP: mean(ap[0]), bbox_mAP50: mean(ap50[0]), bbox_mAP75: mean(ap75[0]),
+            bbox_mAP_s: mean(ap[1]), bbox_mAP_m: mean(ap[2]), bbox_mAP_l: mean(ap[3]),
+            bbox_mAP50_s: mean(ap50[1]), bbox_mAP50_m: mean(ap50[2]), bbox_mAP50_l: mean(ap50[3]),
+            bbox_AR_s: mean(ar[1]), bbox_AR_m: mean(ar[2]), bbox_AR_l: mean(ar[3]),
+        },
+        per_class,
+    }
+}

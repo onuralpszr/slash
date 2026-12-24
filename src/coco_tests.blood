@@ -1,0 +1,56 @@
+namespace slash.coco_tests
+
+const SMALL: str = r#"{"images":[{"id":7,"file_name":"a.png","width":100,"height":80},{"id":9,"file_name":"b.png","width":50,"height":50}],
+"annotations":[{"id":1,"image_id":7,"category_id":3,"bbox":[40,10,20,20],"segmentation":[],"iscrowd":0},
+{"id":2,"image_id":7,"category_id":4,"bbox":[0,0,10,10],"segmentation":[[0,0,10,0,10,10,0,10]]}],
+"categories":[{"id":3,"name":"cat"},{"id":4,"name":"dog","supercategory":"pet"}]}"#
+
+test "shuffles like Python" {
+    // random.seed(1); random.shuffle(list(range(20)))
+    let first: Vec<u64> = [11, 5, 17, 19, 9, 0, 16, 1, 15, 6, 10, 13, 14, 12, 7, 3, 8, 2, 18, 4]
+    assert slash.shuffled(20, 1) == first
+    let second: Vec<u64> = [160, 320, 88, 182, 559, 491, 291, 130, 34, 305, 508, 207]
+    assert slash.shuffled(700, 0).slice(0, 12) == second
+}
+
+test "reads, writes and reads again" {
+    let d = slash.coco.Dataset.parse(SMALL)?
+    assert d.categories[0].supercategory == "cat"
+    assert d.images[0].annotations[0].area() == 400
+    assert d.images[0].annotations[0].segmentation().is_empty()
+    let r = d.to_record(true, false)
+    assert r.images.len() == 1 && r.images[0].id == 1 && r.annotations.len() == 2
+    let again = slash.coco.Dataset.parse(d.to_json(false, true))?
+    assert again == d
+}
+
+test "annotations are cut at the tile border and small leftovers dropped" {
+    let d = slash.coco.Dataset.parse(SMALL)?
+    let got = slash.coco.slice_annotations(d.images[0].annotations, slash.Window { x0: 50, y0: 0, x1: 100, y1: 80 }, 0.1)
+    assert got.len() == 1
+    assert got[0].bbox() == [0.0, 10.0, 10.0, 20.0] && got[0].area() == 200
+    let none = slash.coco.slice_annotations(d.images[0].annotations, slash.Window { x0: 59, y0: 0, x1: 100, y1: 80 }, 0.1)
+    assert none.is_empty()
+}
+
+test "stats, merge, subsample and split" {
+    let d = slash.coco.Dataset.parse(SMALL)?
+    let s = d.stats()
+    assert s.num_images == 2 && s.num_negative_images == 1 && s.avg_annotation_area == 250.0
+    assert s.per_category[1].max_area == 100
+    let m = d.merged(d)
+    assert m.images.len() == 4 && m.categories.len() == 2 && m.images[3].annotations.is_empty()
+    assert d.subsampled(2).images.len() == 1
+    assert d.area_filtered(200, 1000).images.len() == 1
+    let (train, val) = d.split(0.5, 0)
+    assert train.images.len() == 1 && val.images.len() == 1
+}
+
+test "a perfect result scores 1, a missing class 0" {
+    let truth = r#"{"images":[{"id":1,"file_name":"a","width":200,"height":200}],"categories":[{"id":1,"name":"x"},{"id":2,"name":"y"}],
+"annotations":[{"image_id":1,"category_id":1,"bbox":[0,0,100,100],"area":10000},{"image_id":1,"category_id":2,"bbox":[0,0,20,20],"area":400}]}"#
+    let got = slash.evaluate.evaluate(truth, r#"[{"image_id":1,"category_id":1,"bbox":[0,0,100,100],"score":0.9}]"#, 500, [1024.0, 9216.0, 10000000000.0])?
+    assert std.f64.abs(got.scores.bbox_mAP - 0.5) < 0.000001
+    assert std.f64.abs(got.scores.bbox_mAP_l - 1.0) < 0.000001
+    assert got.scores.bbox_mAP_m == -1.0 && got.scores.bbox_mAP_s == 0.0
+}
