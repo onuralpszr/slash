@@ -1,4 +1,4 @@
-/// YOLO detection models in ONNX form. ONNX Runtime computes the network, everything around it is
+/// YOLO models in ONNX form, for boxes, masks and rotated boxes. ONNX Runtime computes the network, everything around it is
 /// here: resizing and padding a tile, reading the output, dropping duplicates, scaling back.
 namespace slash.yolo
 
@@ -8,17 +8,24 @@ pub shareable extern service Runtime {
     priv fn input_shape(model: u64, mut dims: [i64]) -> i32 = "slash_ort_input_shape"
     priv fn metadata(model: u64, key: [u8], mut out: [u8]) -> i64 = "slash_ort_metadata"
     priv fn run(model: u64, input: [f32], dims: [i64], mut out_dims: [i64], mut err: [u8]) -> u64 = "slash_ort_run"
-    priv fn output(model: u64, output: u64, mut out: [f32]) -> i32 = "slash_ort_output"
+    priv fn output(model: u64, output: u64, mut out: [f32], mut masks: [f32]) -> i32 = "slash_ort_output"
 }
 
 /// The most boxes ultralytics returns for a picture.
 const MAX_DETECTIONS: u64 = 1000
 const PADDING: u8 = 114
 
-/// `threads` 0 takes one per core, up to 8. `batch` tiles go through the network together when
-/// the model allows it. Of two boxes of a class that overlap by more than `iou` the better one stays.
+/// What a model finds. `Rotated` boxes carry an angle, ultralytics calls them obb.
 @derive(Copy, Eq, Show)
-pub struct Settings { cuda: bool = false, threads: i64 = 0, image_size: i64 = 640, batch: u64 = 8, iou: f64 = 0.5 }
+pub enum Task { Detect, Segment, Rotated }
+
+/// Values of a box after its class scores: 32 to mix a mask with, or the angle.
+priv fn Task.extra(t: Task) -> u64 { match t { .Detect => 0, .Segment => 32, .Rotated => 1 } }
+
+/// `threads` 0 takes one per core, up to 8. `batch` tiles go through the network together when
+/// the model allows it. `image_size` 0 takes the size the model was exported for. Of two boxes of a class that overlap by more than `iou` the better one stays.
+@derive(Copy, Eq, Show)
+pub struct Settings { cuda: bool = false, threads: i64 = 0, image_size: i64 = 0, batch: u64 = 8, iou: f64 = 0.5 }
 
 /// A loaded model. It stays loaded until the program ends.
 pub struct Model {
@@ -30,6 +37,7 @@ pub struct Model {
     width: i64,
     height: i64,
     end2end: bool,
+    task: Task,
 }
 
 priv fn c_text(bytes: Vec<u8>) -> str {
@@ -67,14 +75,30 @@ pub fn parse_names(text: str) -> Vec<str> {
     out
 }
 
+/// Height and width from `[640, 640]`, 640 where there is none.
+pub fn parse_size(text: str) -> (i64, i64) {
+    let found: Vec<i64> = [0]
+    for c in std.bytes.of_str(text) {
+        let last = found.len() - 1
+        if c >= '0' && c <= '9' && found[last] < 100000 {
+            found[last] = found[last] * 10 + (c - '0').to_i64()
+        } else if found[last] > 0 {
+            found.push(0)
+        }
+    }
+    let height = if found[0] > 0 { found[0] } else { 640 }
+    (height, if found.len() > 1 && found[1] > 0 { found[1] } else { height })
+}
+
 pub fn Model.open(path: str, settings: Settings) -> Model needs { Runtime } fails { slash.BadInput } {
     let err = Vec.zeroed_u8(1024)
     let handle = Runtime.open(std.bytes.of_str(path), if settings.cuda { 1 } else { 0 }, settings.threads.to_i32(), mut err)
     if handle == 0 { fail slash.BadInput { message: "cannot load $path: ${c_text(err)}" } }
-    let task = metadata(handle, "task") ?? "detect"
+    let name = metadata(handle, "task") ?? "detect"
+    let task: Task = if name == "segment" { .Segment } else if name == "obb" { .Rotated } else { .Detect }
     let dims: Vec<i64> = [0, 0, 0, 0]
-    let problem = if task != "detect" {
-        "only detection models are supported, this one is for '$task'"
+    let problem = if task is .Detect && name != "detect" {
+        "only detect, segment and obb models are supported, this one is for '$name'"
     } else if Runtime.input_shape(handle, mut dims) == 0 || dims[1] != 3 {
         "the input is not a float image with 3 channels"
     } else { "" }
@@ -83,14 +107,16 @@ pub fn Model.open(path: str, settings: Settings) -> Model needs { Runtime } fail
         fail slash.BadInput { message: "cannot use $path: $problem" }
     }
     let dynamic = dims[2] < 1 || dims[3] < 1
+    let own = parse_size(metadata(handle, "imgsz") ?? "")
     Model {
         handle,
         names: parse_names(metadata(handle, "names") ?? ""),
         settings: Settings { batch: if dims[0] < 1 { std.num.max(settings.batch, 1u64) } else { dims[0].to_u64() }, ..settings },
         dynamic,
-        width: if dynamic { settings.image_size } else { dims[3] },
-        height: if dynamic { settings.image_size } else { dims[2] },
+        width: if !dynamic { dims[3] } else if settings.image_size > 0 { settings.image_size } else { own.1 },
+        height: if !dynamic { dims[2] } else if settings.image_size > 0 { settings.image_size } else { own.0 },
         end2end: (metadata(handle, "end2end") ?? "") == "True",
+        task,
     }
 }
 
@@ -198,51 +224,114 @@ priv fn stretch(row: [u8], xs: Vec<Blend>, mut out: Vec<i32>) {
     }
 }
 
+/// A box in the network input. `angle` is 0 unless the model gives rotated boxes, whose corners before
+/// the rotation are the ones here. `at` is its row or column in the output.
 @derive(Copy)
-pub struct Raw { x0: f64, y0: f64, x1: f64, y1: f64, score: f64, class: u64 }
+pub struct Raw { x0: f64, y0: f64, x1: f64, y1: f64, score: f64, class: u64, angle: f64, at: u64 }
+
+/// One picture of the first output. Without `by_row` a box is a column: center x, center y, width,
+/// height, a score for each class, extras. With it a box is a row: four numbers, score, class, extras.
+@derive(Copy)
+priv struct Table { base: u64, rows: u64, count: u64, by_row: bool }
+
+priv fn table(dims: Vec<i64>, index: u64, end2end: bool, task: Task) -> Table {
+    let (rows, count) = (dims[1].to_u64(), dims[2].to_u64())
+    Table { base: index * rows * count, rows, count, by_row: end2end || count == 6 + task.extra() }
+}
+
+/// Where the extras of box `at` start and how far they are apart.
+priv fn Table.extras(t: Table, at: u64, task: Task) -> (u64, u64) {
+    if t.by_row { (t.base + at * t.count + 6, 1) } else { (t.base + (t.rows - task.extra()) * t.count + at, t.count) }
+}
 
 /// The candidates of image `index` in an output of `dims`, best first, without duplicates.
-pub fn decode(out: Vec<f32>, dims: Vec<i64>, index: u64, confidence: f64, end2end: bool, limit: f64) -> Vec<Raw> {
-    let rows = dims[1].to_u64()
-    let count = dims[2].to_u64()
-    let base = index * rows * count
+pub fn decode(out: Vec<f32>, dims: Vec<i64>, index: u64, confidence: f64, end2end: bool, limit: f64, task: Task) -> Vec<Raw> {
+    let t = table(dims, index, end2end, task)
+    let (base, count) = (t.base, t.count)
     let least = confidence.to_f32()
     let found: Vec<Raw> = []
-    if end2end || count == 6 {
-        // one row per box: x0, y0, x1, y1, score, class
-        for r in 0..rows {
-            let at = base + r * count
+    if t.by_row {
+        for i in 0..t.rows {
+            let at = base + i * count
             if out[at + 4] > least && found.len() < MAX_DETECTIONS {
-                found.push(Raw {
+                let box = Raw {
                     x0: out[at].to_f64(), y0: out[at + 1].to_f64(), x1: out[at + 2].to_f64(), y1: out[at + 3].to_f64(),
-                    score: out[at + 4].to_f64(), class: out[at + 5].to_u64(),
-                })
+                    score: out[at + 4].to_f64(), class: out[at + 5].to_u64(), angle: 0.0, at: i,
+                }
+                // rotated ones come as center and size
+                if task is .Rotated { box = around(out[at], out[at + 1], out[at + 2], out[at + 3], box.score, box.class, out[at + 6], i) }
+                found.push(box)
             }
         }
         return found
     }
-    // one column per box: center x, center y, width, height, then a score for each class
+    let scores_end = t.rows - task.extra()
     let best: Vec<f32> = Vec.filled(count, 0.0)
     let class: Vec<u32> = Vec.filled(count, 0)
-    for c in 4..rows { keep_best(out[(base + c * count)..(base + (c + 1) * count)], (c - 4).to_u32(), mut best, mut class) }
+    for c in 4..scores_end { keep_best(out[(base + c * count)..(base + (c + 1) * count)], (c - 4).to_u32(), mut best, mut class) }
     for i in 0..count {
         if best[i] > least {
-            let half_w = out[base + 2 * count + i] / 2.0
-            let half_h = out[base + 3 * count + i] / 2.0
-            let x = out[base + i]
-            let y = out[base + count + i]
-            found.push(Raw {
-                x0: (x - half_w).to_f64(), y0: (y - half_h).to_f64(), x1: (x + half_w).to_f64(), y1: (y + half_h).to_f64(),
-                score: best[i].to_f64(), class: class[i].to_u64(),
-            })
+            let angle: f32 = if task is .Rotated { out[base + scores_end * count + i] } else { 0.0 }
+            found.push(around(out[base + i], out[base + count + i], out[base + 2 * count + i], out[base + 3 * count + i],
+                best[i].to_f64(), class[i].to_u64(), angle, i))
         }
     }
     found.sort_by { a, b => slash.geom.order(b.score, a.score) }
+    if task is .Rotated { return without_rotated_duplicates(found, limit) }
     let kept: Vec<Raw> = []
     for r in found {
         let fresh = true
         for k in kept { if k.class == r.class && iou(k, r) > limit { fresh = false; break } }
         if fresh && kept.len() < MAX_DETECTIONS { kept.push(r) }
+    }
+    kept
+}
+
+priv fn around(x: f32, y: f32, w: f32, h: f32, score: f64, class: u64, angle: f32, at: u64) -> Raw {
+    let (half_w, half_h) = (w / 2.0, h / 2.0)
+    Raw {
+        x0: (x - half_w).to_f64(), y0: (y - half_h).to_f64(), x1: (x + half_w).to_f64(), y1: (y + half_h).to_f64(),
+        score, class, angle: angle.to_f64(), at,
+    }
+}
+
+/// A rotated box as a cloud of points: its center and the spread of the points along x, y and both.
+@derive(Copy)
+priv struct Cloud { x: f64, y: f64, xx: f64, yy: f64, xy: f64 }
+
+priv fn Raw.cloud(r: Raw) -> Cloud {
+    let (w, h) = (r.x1 - r.x0, r.y1 - r.y0)
+    let (a, b) = (w * w / 12.0, h * h / 12.0)
+    let (cos, sin) = (std.f64.cos(r.angle), std.f64.sin(r.angle))
+    Cloud {
+        x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0,
+        xx: a * cos * cos + b * sin * sin, yy: a * sin * sin + b * cos * cos, xy: (a - b) * cos * sin,
+    }
+}
+
+/// How alike two rotated boxes are, 1 for the same box: one minus the Hellinger distance of their
+/// clouds (Llerena et al., "Gaussian Bounding Boxes and Probabilistic Intersection-over-Union").
+priv fn alike(p: Cloud, q: Cloud) -> f64 {
+    let (dx, dy) = (p.x - q.x, p.y - q.y)
+    let (xx, yy, xy) = (p.xx + q.xx, p.yy + q.yy, p.xy + q.xy)
+    let det = xx * yy - xy * xy
+    let own = (p.xx * p.yy - p.xy * p.xy) * (q.xx * q.yy - q.xy * q.xy)
+    if det <= 0.0 || own <= 0.0 { return 0.0 }
+    let apart = (yy * dx * dx + xx * dy * dy - 2.0 * xy * dx * dy) / det / 4.0 + std.f64.ln(det / (4.0 * std.f64.sqrt(own))) / 2.0
+    1.0 - std.f64.sqrt(std.f64.max(1.0 - std.f64.exp(0.0 - apart), 0.0))
+}
+
+/// Unlike with upright boxes, a box that is dropped itself still drops others, as in ultralytics.
+priv fn without_rotated_duplicates(found: Vec<Raw>, limit: f64) -> Vec<Raw> {
+    let clouds: Vec<Cloud> = Vec.from_fn(found.len()) { i => found[i].cloud() }
+    let kept: Vec<Raw> = []
+    for i in 0..found.len() {
+        let fresh = kept.len() < MAX_DETECTIONS
+        for k in 0..i {
+            if !fresh { break }
+            if found[k].class == found[i].class && alike(clouds[k], clouds[i]) >= limit { fresh = false }
+        }
+        if fresh { kept.push(found[i]) }
     }
     kept
 }
@@ -269,7 +358,7 @@ priv fn iou(a: Raw, b: Raw) -> f64 {
 priv struct Job { batch: Vec<u64>, iw: i64, ih: i64, box: Letterbox, count: u64 }
 
 /// What came out of it.
-priv struct Output { dims: Vec<i64>, values: Vec<f32> }
+priv struct Output { dims: Vec<i64>, values: Vec<f32>, masks: Vec<f32> }
 
 priv fn job_of(m: Model, pictures: Vec<image.Image>, batch: Vec<u64>) -> Job {
     let (iw, ih) = (pictures[batch[0]].w.to_i64(), pictures[batch[0]].h.to_i64())
@@ -288,40 +377,132 @@ priv fn prepare(j: Job, pictures: Vec<image.Image>, mut input: Vec<f32>) needs {
 
 priv fn compute(m: Model, j: Job, input: Vec<f32>) -> Output needs { Runtime } fails { slash.BadInput } {
     let shape: Vec<i64> = [j.count.to_i64(), 3, j.box.height, j.box.width]
-    let dims: Vec<i64> = [0, 0, 0]
+    let dims: Vec<i64> = if m.task is .Segment { [0, 0, 0, 0, 0, 0, 0] } else { [0, 0, 0] }
     let err = Vec.zeroed_u8(1024)
     let output = Runtime.run(m.handle, input[..(j.tile_len() * j.count)], shape, mut dims, mut err)
     if output == 0 { fail slash.BadInput { message: "the model failed: ${c_text(err)}" } }
     let values: Vec<f32> = Vec.filled((dims[0] * dims[1] * dims[2]).to_u64(), 0.0)
-    let copied = Runtime.output(m.handle, output, mut values) != 0
-    if !copied || dims[0] != j.count.to_i64() || dims[1] < 5 || dims[2] < 1 {
-        fail slash.BadInput { message: "the output is not one of a YOLO detection model" }
-    }
-    Output { dims, values }
+    let masks: Vec<f32> = Vec.filled(if m.task is .Segment { (dims[3] * dims[4] * dims[5] * dims[6]).to_u64() } else { 0 }, 0.0)
+    let copied = Runtime.output(m.handle, output, mut values, mut masks) != 0
+    let boxes = dims[0] == j.count.to_i64() && dims[1] >= 1 && dims[2] >= 1 && (dims[1] >= 5 || dims[2] >= 6)
+    let mixes = !(m.task is .Segment) || (dims[3] == dims[0] && dims[4] == 32 && dims[5] >= 1 && dims[6] >= 1)
+    if !copied || !boxes || !mixes { fail slash.BadInput { message: "the output is not one of a YOLO model" } }
+    Output { dims, values, masks }
 }
 
-/// The boxes of a finished job in tile coordinates, put where the tiles are in `out`.
-priv fn finish(m: Model, j: Job, o: Output, confidence: f64, mut out: Vec<Vec<slash.ObjectPrediction>>)
-    needs { std.tasks.Tasks }
-    fails { slash.BadInput } {
+/// The outline of a mask in a tile. The network gives 32 small pictures for the whole tile and 32
+/// numbers for each box, their product is above 0 on the object. Only the part under the box is built.
+/// `x0` to `y1` is the box in the tile.
+priv fn outline(o: Output, j: Job, i: u64, at: (u64, u64), x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<Vec<f64>> {
+    let (mh, mw) = (o.dims[5].to_u64(), o.dims[6].to_u64())
+    let left = std.f64.ceil(x0).to_u64()
+    let top = std.f64.ceil(y0).to_u64()
+    let right = std.num.min(std.f64.ceil(x1).to_u64(), j.iw.to_u64())
+    let bottom = std.num.min(std.f64.ceil(y1).to_u64(), j.ih.to_u64())
+    if right <= left || bottom <= top { return [] }
+    let xs = samples(left, right, j.box.w, j.iw, j.box.left, j.box.width, mw)
+    let ys = samples(top, bottom, j.box.h, j.ih, j.box.top, j.box.height, mh)
+    // the mix, only as large as the pixels need
+    let (ma, na) = (xs[0].a, xs[xs.len() - 1].b + 1 - xs[0].a)
+    let (mb, nb) = (ys[0].a, ys[ys.len() - 1].b + 1 - ys[0].a)
+    let mix: Vec<f32> = Vec.filled(na * nb, 0.0)
+    let base = i * 32 * mh * mw
+    for k in 0..32u64 {
+        let weight = o.values[at.0 + k * at.1]
+        for y in 0..nb {
+            let from = base + (k * mh + mb + y) * mw + ma
+            add_scaled(o.masks[from..(from + na)], weight, mut mix[(y * na)..((y + 1) * na)])
+        }
+    }
+    let mask = slash.BoolMask.empty(right - left, bottom - top)
+    let line: Vec<f32> = Vec.filled(na, 0.0)
+    for y in 0..ys.len() {
+        let v = ys[y]
+        blend_lines(mix[((v.a - mb) * na)..((v.a - mb + 1) * na)], mix[((v.b - mb) * na)..((v.b - mb + 1) * na)], v.part, mut line)
+        for x in 0..xs.len() {
+            let h = xs[x]
+            let (a, b) = (line[h.a - ma], line[h.b - ma])
+            if a + (b - a) * h.part > 0.0 { mask.cells[y * mask.width + x] = 1 }
+        }
+    }
+    let out = mask.to_segmentation()
+    for ring in 0..out.len() {
+        for k in 0..out[ring].len() { out[ring][k] += (if k % 2 == 0 { left } else { top }).to_f64() }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Sample { a: u64, b: u64, part: f32 }
+
+/// Where the tile pixels `from..to` lie in a mask picture of `size`, between which two values.
+priv fn samples(from: u64, to: u64, resized: i64, tile: i64, padding: i64, input: i64, size: u64) -> Vec<Sample> {
+    let shrink = size.to_f64() / input.to_f64()
+    Vec.from_fn(to - from) { i =>
+        let inside = ((from + i).to_f64() + 0.5) * resized.to_f64() / tile.to_f64() + padding.to_f64()
+        let at = std.f64.clamp(inside * shrink - 0.5, 0.0, (size - 1).to_f64())
+        let a = at.to_u64()
+        Sample { a, b: std.num.min(a + 1, size - 1), part: (at - a.to_f64()).to_f32() }
+    }
+}
+
+priv fn add_scaled(line: [f32], weight: f32, mut out: [f32]) requires out.len() == line.len() {
+    let n = line.len()
+    for i in 0..n { out[i] += line[i] * weight }
+}
+
+priv fn blend_lines(a: [f32], b: [f32], part: f32, mut out: [f32]) requires a.len() == out.len() requires b.len() == out.len() {
+    let n = out.len()
+    for i in 0..n { out[i] = a[i] + (b[i] - a[i]) * part }
+}
+
+/// The corners of a rotated box in the tile, in the order ultralytics gives them.
+priv fn corners(cx: f64, cy: f64, w: f64, h: f64, angle: f64) -> Vec<f64> {
+    let (cos, sin) = (std.f64.cos(angle), std.f64.sin(angle))
+    let (ax, ay) = (w / 2.0 * cos, w / 2.0 * sin)
+    let (bx, by) = (0.0 - h / 2.0 * sin, h / 2.0 * cos)
+    [cx + ax + bx, cy + ay + by, cx + ax - bx, cy + ay - by, cx - ax - bx, cy - ay - by, cx - ax + bx, cy - ay + by]
+}
+
+/// Picture `i` of a finished job, in tile coordinates.
+priv fn read(m: Model, j: Job, o: Output, i: u64, confidence: f64) -> Vec<slash.ObjectPrediction> fails { slash.BadInput } {
     let gx = j.box.w.to_f64() / j.iw.to_f64()
     let gy = j.box.h.to_f64() / j.ih.to_f64()
     let (left, top) = (j.box.left.to_f64(), j.box.top.to_f64())
+    let (iw, ih) = (j.iw.to_f64(), j.ih.to_f64())
     let full = slash.Size { width: j.iw, height: j.ih }
-    let positions: Vec<u64> = Vec.from_fn(j.batch.len()) { i => i }
-    let found = std.tasks.par_map(positions, { i => decode(o.values, o.dims, i, confidence, m.end2end, m.settings.iou) })
-    for i in 0..found.len() {
-        for r in found[i] {
-            let x0 = std.f64.clamp((r.x0 - left) / gx, 0.0, j.iw.to_f64())
-            let y0 = std.f64.clamp((r.y0 - top) / gy, 0.0, j.ih.to_f64())
-            let x1 = std.f64.clamp((r.x1 - left) / gx, 0.0, j.iw.to_f64())
-            let y1 = std.f64.clamp((r.y1 - top) / gy, 0.0, j.ih.to_f64())
+    let place = table(o.dims, i, m.end2end, m.task)
+    let out: Vec<slash.ObjectPrediction> = []
+    for r in decode(o.values, o.dims, i, confidence, m.end2end, m.settings.iou, m.task) {
+        let (x0, y0, x1, y1) = ((r.x0 - left) / gx, (r.y0 - top) / gy, (r.x1 - left) / gx, (r.y1 - top) / gy)
+        let segmentation: Vec<Vec<f64>> = []
+        if m.task is .Rotated {
+            segmentation.push(corners((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, r.angle))
+            // the center may lie outside of the tile
+            let b = slash.segmentation_bounds(segmentation) ?? slash.geom.Bounds { minx: 0.0, miny: 0.0, maxx: 0.0, maxy: 0.0 }
+            x0 = b.minx; y0 = b.miny; x1 = b.maxx; y1 = b.maxy
+        }
+        x0 = std.f64.clamp(x0, 0.0, iw); y0 = std.f64.clamp(y0, 0.0, ih)
+        x1 = std.f64.clamp(x1, 0.0, iw); y1 = std.f64.clamp(y1, 0.0, ih)
+        if x1 > x0 && y1 > y0 {
+            if m.task is .Segment { segmentation = outline(o, j, i, place.extras(r.at, m.task), x0, y0, x1, y1) }
             let name = if r.class < m.names.len() { m.names[r.class].clone() } else { "${r.class}" }
-            if x1 > x0 && y1 > y0 {
-                out[j.batch[i]].push(slash.ObjectPrediction.new([x0, y0, x1, y1], slash.Category { id: r.class.to_i64(), name }, r.score, [], .Some(full))?)
+            // an object without a single mask pixel is none
+            if m.task is .Detect || !segmentation.is_empty() {
+                out.push(slash.ObjectPrediction.new([x0, y0, x1, y1], slash.Category { id: r.class.to_i64(), name }, r.score, move segmentation, .Some(full))?)
             }
         }
     }
+    out
+}
+
+/// Puts what a finished job found where its tiles are in `out`.
+priv fn finish(m: Model, j: Job, o: Output, confidence: f64, mut out: Vec<Vec<slash.ObjectPrediction>>)
+    needs { std.tasks.Tasks }
+    fails { slash.BadInput } {
+    let positions: Vec<u64> = Vec.from_fn(j.batch.len()) { i => i }
+    let found = std.tasks.par_map(positions, { i => try read(m, j, o, i, confidence) })
+    for i in 0..found.len() { out[j.batch[i]] = found[i].clone()? }
 }
 
 /// While the network works on one batch, the next one is prepared and the one before is read.

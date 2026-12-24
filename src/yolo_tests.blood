@@ -24,7 +24,7 @@ test "overlapping boxes of a class are dropped, other classes stay" {
     // 6 rows (4 box values, 2 classes) of 4 boxes
     let out: Vec<f32> = [10.0, 10.5, 10.0, 50.0, 10.0, 10.0, 10.0, 50.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0,
         0.8, 0.9, 0.1, 0.2, 0.0, 0.0, 0.7, 0.1]
-    let got = slash.yolo.decode(out, [1, 6, 4], 0, 0.25, false, 0.5)
+    let got = slash.yolo.decode(out, [1, 6, 4], 0, 0.25, false, 0.5, .Detect)
     assert got.len() == 2
     assert got[0].class == 0 && got[0].x0 == 5.5 && got[1].class == 1
 }
@@ -32,4 +32,28 @@ test "overlapping boxes of a class are dropped, other classes stay" {
 test "equal sizes share a batch across photos" {
     let got = slash.yolo.batches([(4, 4), (4, 4), (9, 5), (4, 4), (9, 5)], 2)
     assert got == [[0, 1], [2, 4], [3]]
+}
+
+test "extras of a segmentation model are not taken for classes" {
+    // 4 box values, 1 class and 32 mask numbers for a single box
+    let out: Vec<f32> = [10.0, 10.0, 4.0, 4.0, 0.6]
+    for _ in 0..32 { out.push(9.0) }
+    let got = slash.yolo.decode(out, [1, 37, 1], 0, 0.25, false, 0.5, .Segment)
+    assert got.len() == 1
+    assert got[0].class == 0 && got[0].x0 == 8.0 && got[0].score < 0.7
+}
+
+test "rotated boxes that cross are two, the same box twice is one" {
+    // center x, center y, width, height, score, angle of 3 boxes: one, a copy of it, one across it
+    let out: Vec<f32> = [50.0, 50.0, 50.0, 50.0, 50.5, 50.0, 60.0, 60.0, 60.0, 10.0, 10.0, 10.0,
+        0.9, 0.8, 0.7, 0.3, 0.3, 1.87]
+    let got = slash.yolo.decode(out, [1, 6, 3], 0, 0.25, false, 0.5, .Rotated)
+    assert got.len() == 2
+    assert got[0].at == 0 && got[1].at == 2
+}
+
+test "the size of a model is read from its metadata" {
+    assert slash.yolo.parse_size("[1024, 768]") == (1024, 768)
+    assert slash.yolo.parse_size("[1024]") == (1024, 1024)
+    assert slash.yolo.parse_size("") == (640, 640)
 }

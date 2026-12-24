@@ -7,11 +7,11 @@ const VERSION: str = "0.1.0"
 pub struct PredictArgs {
     @cli.Command(help: "Image, or folder of images")
     source: str,
-    @cli.Command(help: "YOLO detection model in ONNX form")
+    @cli.Command(help: "YOLO model in ONNX form, for boxes, masks or rotated boxes")
     model: Option<str>,
     @cli.Command(help: "cpu or cuda, for --model", default: "cpu")
     device: str,
-    @cli.Command(help: "Side the tiles are resized to, for a model that takes any size", default: "640")
+    @cli.Command(help: "Side the tiles are resized to, for a model that takes any size, 0 takes the size it was exported for", default: "0")
     image_size: i64,
     @cli.Command(help: "Tiles in one run of the network", default: "8")
     model_batch: u64,
@@ -327,7 +327,11 @@ priv fn run(app: App)
                     cuda: args.device == "cuda", threads: args.threads, image_size: args.image_size, batch: args.model_batch, iou: args.model_iou,
                 }
                 let model = slash.yolo.Model.open(path, settings)?
-                provide { Detector.Yolo(move model) } { run_predict(args, save_dir)? }
+                Method.parse(args.postprocess_type)?
+                // joined rotated boxes would not be boxes any more, so SAHI only drops duplicates too
+                let own = args.clone()
+                if model.task is .Rotated { own.postprocess_type = "NMS" }
+                provide { Detector.Yolo(move model) } { run_predict(own, save_dir)? }
             } else if args.model_command is .Some(line) {
                 let command: Vec<str> = []
                 for word in line.split(" ") { if !word.is_empty() { command.push(word.clone()) } }

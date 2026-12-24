@@ -18,9 +18,14 @@ typedef struct {
     OrtMemoryInfo *memory;
     OrtAllocator *allocator;
     char *input_name;
-    char *output_name;
+    char *output_names[2];
     size_t outputs;
 } Model;
+
+/* What a run gave: the boxes and, for a segmentation model, what its masks are mixed from. */
+typedef struct {
+    OrtValue *values[2];
+} Result;
 
 static void say(char *err, size_t cap, const char *text) {
     if (cap) snprintf(err, cap, "%s", text);
@@ -38,7 +43,8 @@ void slash_ort_close(uint64_t handle) {
     Model *m = (Model *)(uintptr_t)handle;
     if (!m) return;
     if (m->input_name) m->allocator->Free(m->allocator, m->input_name);
-    if (m->output_name) m->allocator->Free(m->allocator, m->output_name);
+    for (int i = 0; i < 2; i++)
+        if (m->output_names[i]) m->allocator->Free(m->allocator, m->output_names[i]);
     if (m->memory) m->api->ReleaseMemoryInfo(m->memory);
     if (m->session) m->api->ReleaseSession(m->session);
     if (m->env) m->api->ReleaseEnv(m->env);
@@ -88,7 +94,8 @@ uint64_t slash_ort_open(const uint8_t *path, size_t path_len, int32_t cuda, int3
           failed(api, api->SessionGetOutputCount(m->session, &m->outputs), err, cap);
     if (!bad && (inputs != 1 || m->outputs < 1)) say(err, cap, "expected a model with one input"), bad = 1;
     bad = bad || failed(api, api->SessionGetInputName(m->session, 0, m->allocator, &m->input_name), err, cap) ||
-          failed(api, api->SessionGetOutputName(m->session, 0, m->allocator, &m->output_name), err, cap);
+          failed(api, api->SessionGetOutputName(m->session, 0, m->allocator, &m->output_names[0]), err, cap) ||
+          (m->outputs > 1 && failed(api, api->SessionGetOutputName(m->session, 1, m->allocator, &m->output_names[1]), err, cap));
     if (options) api->ReleaseSessionOptions(options);
     free(name);
     if (bad) return slash_ort_close((uint64_t)(uintptr_t)m), 0;
@@ -132,49 +139,70 @@ int64_t slash_ort_metadata(uint64_t handle, const uint8_t *key, size_t key_len, 
     return len;
 }
 
-/* Runs the model and writes the three dimensions of its first output. Returns that output, which
- * slash_ort_output takes back, or 0 on failure. */
-uint64_t slash_ort_run(uint64_t handle, const float *input, size_t len, const int64_t *dims, size_t rank, int64_t *out_dims,
-                     size_t out_rank, uint8_t *err_bytes, size_t cap) {
-    Model *m = (Model *)(uintptr_t)handle;
-    char *err = (char *)err_bytes;
-    OrtValue *value = NULL, *output = NULL;
-    /* ONNX Runtime does not write to an input */
-    if (failed(m->api, m->api->CreateTensorWithDataAsOrtValue(m->memory, (void *)input, len * sizeof(float), dims, rank,
-                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &value), err, cap))
-        return 0;
-    const char *in_name = m->input_name, *out_name = m->output_name;
-    int bad = failed(m->api, m->api->Run(m->session, NULL, &in_name, (const OrtValue *const *)&value, 1, &out_name, 1,
-                                         &output), err, cap);
-    m->api->ReleaseValue(value);
-    if (bad) return 0;
+static void release(const OrtApi *api, Result *r) {
+    for (int i = 0; i < 2; i++)
+        if (r->values[i]) api->ReleaseValue(r->values[i]);
+    free(r);
+}
+
+/* Writes the `rank` dimensions of a float output. */
+static int shape_of(const OrtApi *api, OrtValue *value, int64_t *dims, size_t rank, char *err, size_t cap) {
     OrtTensorTypeAndShapeInfo *info = NULL;
     ONNXTensorElementDataType element = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
     size_t got = 0;
-    bad = failed(m->api, m->api->GetTensorTypeAndShape(output, &info), err, cap) ||
-          failed(m->api, m->api->GetTensorElementType(info, &element), err, cap) ||
-          failed(m->api, m->api->GetDimensionsCount(info, &got), err, cap);
-    if (!bad && (got != 3 || out_rank != 3 || element != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT))
-        say(err, cap, "the output is not one of a YOLO detection model"), bad = 1;
-    bad = bad || failed(m->api, m->api->GetDimensions(info, out_dims, 3), err, cap);
-    if (info) m->api->ReleaseTensorTypeAndShapeInfo(info);
-    if (bad) return m->api->ReleaseValue(output), 0;
-    return (uint64_t)(uintptr_t)output;
+    int bad = failed(api, api->GetTensorTypeAndShape(value, &info), err, cap) ||
+              failed(api, api->GetTensorElementType(info, &element), err, cap) ||
+              failed(api, api->GetDimensionsCount(info, &got), err, cap);
+    if (!bad && (got != rank || element != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT))
+        say(err, cap, "the output is not one of a YOLO model"), bad = 1;
+    bad = bad || failed(api, api->GetDimensions(info, dims, rank), err, cap);
+    if (info) api->ReleaseTensorTypeAndShapeInfo(info);
+    return !bad;
 }
 
-/* Copies an output and frees it, returns 1 when its size is exactly `len`. */
-int32_t slash_ort_output(uint64_t handle, uint64_t output, float *out, size_t len) {
+/* Runs the model. `out_dims` takes the 3 dimensions of the first output and, when it has room for 7,
+ * the 4 of the second. Returns the result, which slash_ort_output takes back, or 0 on failure. */
+uint64_t slash_ort_run(uint64_t handle, const float *input, size_t len, const int64_t *dims, size_t rank, int64_t *out_dims,
+                       size_t out_rank, uint8_t *err_bytes, size_t cap) {
     Model *m = (Model *)(uintptr_t)handle;
-    OrtValue *value = (OrtValue *)(uintptr_t)output;
-    OrtTensorTypeAndShapeInfo *info = NULL;
-    char none[1];
-    size_t count = 0;
-    void *data = NULL;
-    int ok = !failed(m->api, m->api->GetTensorTypeAndShape(value, &info), none, 0) &&
-             !failed(m->api, m->api->GetTensorShapeElementCount(info, &count), none, 0) && count == len &&
-             !failed(m->api, m->api->GetTensorMutableData(value, &data), none, 0);
-    if (info) m->api->ReleaseTensorTypeAndShapeInfo(info);
-    if (ok) memcpy(out, data, len * sizeof(float));
+    char *err = (char *)err_bytes;
+    size_t wanted = out_rank == 7 ? 2 : 1;
+    if (out_rank < 3 || wanted > m->outputs) return say(err, cap, "the model has no output for masks"), 0;
+    Result *r = calloc(1, sizeof *r);
+    OrtValue *value = NULL;
+    if (!r) return say(err, cap, "out of memory"), 0;
+    /* ONNX Runtime does not write to an input */
+    if (failed(m->api, m->api->CreateTensorWithDataAsOrtValue(m->memory, (void *)input, len * sizeof(float), dims, rank,
+                                                              ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &value), err, cap))
+        return free(r), 0;
+    const char *in_name = m->input_name;
+    int ok = !failed(m->api, m->api->Run(m->session, NULL, &in_name, (const OrtValue *const *)&value, 1,
+                                         (const char *const *)m->output_names, wanted, r->values), err, cap);
     m->api->ReleaseValue(value);
+    ok = ok && shape_of(m->api, r->values[0], out_dims, 3, err, cap) &&
+         (wanted < 2 || shape_of(m->api, r->values[1], out_dims + 3, 4, err, cap));
+    if (!ok) return release(m->api, r), 0;
+    return (uint64_t)(uintptr_t)r;
+}
+
+/* Copies the outputs and frees them, returns 1 when they have exactly `len` and `mask_len` values. */
+int32_t slash_ort_output(uint64_t handle, uint64_t result, float *out, size_t len, float *masks, size_t mask_len) {
+    Model *m = (Model *)(uintptr_t)handle;
+    Result *r = (Result *)(uintptr_t)result;
+    float *to[2] = {out, masks};
+    size_t lens[2] = {len, mask_len};
+    char none[1];
+    int ok = 1;
+    for (int i = 0; i < 2 && ok && r->values[i]; i++) {
+        OrtTensorTypeAndShapeInfo *info = NULL;
+        size_t count = 0;
+        void *data = NULL;
+        ok = !failed(m->api, m->api->GetTensorTypeAndShape(r->values[i], &info), none, 0) &&
+             !failed(m->api, m->api->GetTensorShapeElementCount(info, &count), none, 0) && count == lens[i] &&
+             !failed(m->api, m->api->GetTensorMutableData(r->values[i], &data), none, 0);
+        if (info) m->api->ReleaseTensorTypeAndShapeInfo(info);
+        if (ok) memcpy(to[i], data, lens[i] * sizeof(float));
+    }
+    release(m->api, r);
     return ok;
 }
