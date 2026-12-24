@@ -13,11 +13,11 @@ pub struct PredictArgs {
     device: str,
     @cli.Command(help: "Side the tiles are resized to, for a model that takes any size, 0 takes the size it was exported for", default: "0")
     image_size: i64,
-    @cli.Command(help: "Tiles in one run of the network", default: "8")
+    @cli.Command(help: "Tiles in one run of the network, for cuda", default: "8")
     model_batch: u64,
     @cli.Command(help: "Overlap at which the model drops a duplicate box", default: "0.5")
     model_iou: f64,
-    @cli.Command(help: "CPU threads of the network, 0 takes up to 8", default: "0")
+    @cli.Command(help: "CPU cores for the network, 0 takes all", default: "0")
     threads: i64,
     @cli.Command(help: "Program that answers a tile request with JSON, see bridge/. Without a model the built-in blood finder runs")
     model_command: Option<str>,
@@ -324,7 +324,7 @@ priv fn run(app: App)
             if args.device != "cpu" && args.device != "cuda" { fail BadInput { message: "device should be cpu or cuda" } }
             if args.model is .Some(path) {
                 let settings = slash.yolo.Settings {
-                    cuda: args.device == "cuda", threads: args.threads, image_size: args.image_size, batch: args.model_batch, iou: args.model_iou,
+                    cuda: args.device == "cuda", single: args.no_sliced_prediction && is_image_name(args.source), threads: args.threads, image_size: args.image_size, batch: args.model_batch, iou: args.model_iou,
                 }
                 let model = slash.yolo.Model.open(path, settings)?
                 Method.parse(args.postprocess_type)?

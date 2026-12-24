@@ -20,9 +20,9 @@ The GPU needs the CUDA build of ONNX Runtime.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--image-size` | from the model | Size a tile is resized to |
-| `--model-batch` | 8 | Tiles in one run |
+| `--model-batch` | 8 | Tiles in one run on the GPU |
 | `--model-iou` | 0.5 | Overlap at which the model drops a duplicate |
-| `--threads` | up to 8 | CPU threads |
+| `--threads` | all | CPU cores, each one works on its own tile |
 
 ### Masks
 
@@ -43,10 +43,6 @@ An obb model finds things at any angle, like ships from above. Duplicates are al
 yolo export model=yolo11n-obb.pt format=onnx dynamic=True
 ./slash predict --model yolo11n-obb.onnx --source harbor.jpg
 ```
-
----
-
-On a chip with fast and slow cores it helps to stay on the fast ones, for example with `taskset`.
 
 ---
 
